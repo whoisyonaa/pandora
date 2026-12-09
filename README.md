@@ -1,321 +1,97 @@
-﻿<p align="center">
-  <img src="docs/assets/pandora-logo.png" width="112" alt="Pandora logo" />
-</p>
-
-<h1 align="center">Pandora</h1>
-
 <p align="center">
-  Локальный зашифрованный менеджер паролей для Windows и Android.
+  <img src="docs/assets/pandora-logo.png" width="96" alt="Pandora" />
 </p>
 
-<p align="center">
-  <a href="https://github.com/whoisyonaa/pandora/releases/latest">
-    <img alt="Download" src="https://img.shields.io/badge/download-latest_release-f2f2f2?style=for-the-badge&labelColor=050505">
-  </a>
-  <img alt="Platform" src="https://img.shields.io/badge/platform-Windows_%7C_Android-f2f2f2?style=for-the-badge&labelColor=050505">
-  <img alt="Stack" src="https://img.shields.io/badge/stack-React_%2B_Electron_%2B_Capacitor-f2f2f2?style=for-the-badge&labelColor=050505">
-  <img alt="Status" src="https://img.shields.io/badge/status-early_release-f2f2f2?style=for-the-badge&labelColor=050505">
-</p>
+<h1 align="center">Pandora 1.0</h1>
 
-<p align="center">
-  <a href="#скачать">Скачать</a>
-  ·
-  <a href="#скриншоты">Скриншоты</a>
-  ·
-  <a href="#возможности">Возможности</a>
-  ·
-  <a href="#безопасность">Безопасность</a>
-  ·
-  <a href="#english">English</a>
-</p>
+<p align="center">Локальный зашифрованный менеджер паролей для Windows и Android.</p>
 
 ---
 
-## О проекте
+Пароли хранятся только у вас: в зашифрованном файле на компьютере или телефоне. Синхронизация между устройствами — через ваш WebDAV (Koofr, Nextcloud и др.). Сервер видит только зашифрованный файл.
 
-**Pandora** — это локальный менеджер паролей с зашифрованным хранилищем, русским интерфейсом, приложением для Windows, APK для Android и синхронизацией между устройствами через Koofr/WebDAV.
-
-Интерфейс сделан в стиле **Dark Minimalist / Cryptography / Retro Terminal**: монохромная палитра, простая навигация, быстрый доступ к логину и паролю, минимум визуального шума.
-
-> Важно: Pandora — ранний релиз. Проект пока не проходил внешний security audit, поэтому перед хранением критически важных паролей используйте собственные резервные копии и оценивайте риски.
-
-## Скачать
-
-Последняя версия доступна в разделе [GitHub Releases](https://github.com/whoisyonaa/pandora/releases/latest).
-
-| Платформа | Файл | Назначение |
-| --- | --- | --- |
-| Windows | `Pandora-Setup-0.2.0.exe` | Установщик с обновлением поверх предыдущей версии |
-| Windows | `Pandora-Portable-0.2.0.exe` | Portable-версия |
-| Android | `Pandora-Android-0.2.0.apk` | Подписанный APK для ручной установки |
-| Проверка | `SHA256SUMS.txt` | Контрольные суммы файлов релиза |
-
-Android APK подписан постоянным release-ключом Pandora. Windows EXE пока не имеет коммерческой Authenticode-подписи, поэтому SmartScreen может показать предупреждение о неизвестном издателе.
+Версия 1.0 написана заново. Что было не так в 0.x и что исправлено — в [docs/AUDIT.md](docs/AUDIT.md). Как обновиться и не потерять пароли — в [docs/MIGRATION.md](docs/MIGRATION.md).
 
 ## Скриншоты
 
-### Windows
-
-<img src="docs/screenshots/desktop-vault.png" alt="Pandora Windows vault screen" width="100%">
-
-### Android
+<img src="docs/screenshots/desktop-vault-dark.png" alt="Pandora на Windows" width="100%">
 
 <table>
-  <tr>
-    <td width="50%" align="center"><strong>Хранилище</strong></td>
-    <td width="50%" align="center"><strong>Локальный PIN</strong></td>
-  </tr>
-  <tr>
-    <td align="center"><img src="docs/screenshots/android-vault.png" alt="Pandora Android vault screen" width="360"></td>
-    <td align="center"><img src="docs/screenshots/android-pin.png" alt="Pandora Android PIN screen" width="360"></td>
-  </tr>
-  <tr>
-    <td width="50%" align="center"><strong>Просмотр записи</strong></td>
-    <td width="50%" align="center"><strong>Настройки</strong></td>
-  </tr>
-  <tr>
-    <td align="center"><img src="docs/screenshots/android-entry.png" alt="Pandora Android entry details" width="360"></td>
-    <td align="center"><img src="docs/screenshots/android-settings.png" alt="Pandora Android settings" width="360"></td>
-  </tr>
+<tr>
+<td><img src="docs/screenshots/android-list.png" alt="Список паролей на Android"></td>
+<td><img src="docs/screenshots/android-entry.png" alt="Запись на Android"></td>
+<td><img src="docs/screenshots/android-generator.png" alt="Генератор на Android"></td>
+</tr>
 </table>
 
-### Вход и темы
+<img src="docs/screenshots/desktop-health.png" alt="Проверка паролей" width="49%"> <img src="docs/screenshots/desktop-vault-light.png" alt="Светлая тема" width="49%">
 
-<table>
-  <tr>
-    <td width="50%">
-      <img src="docs/screenshots/unlock.png" alt="Pandora unlock screen">
-    </td>
-    <td width="50%">
-      <img src="docs/screenshots/settings-themes.png" alt="Pandora theme settings">
-    </td>
-  </tr>
-</table>
+<img src="docs/screenshots/desktop-migrate.png" alt="Перенос паролей из 0.x" width="49%"> <img src="docs/screenshots/desktop-palette.png" alt="Палитра команд" width="49%">
 
-## Возможности
+## Что умеет
 
-| Область | Что есть |
-| --- | --- |
-| Хранилище | Локальные записи, папки, поиск, сортировка, быстрый просмотр |
-| Безопасность | Мастер-пароль, локальный PIN, биометрия Android, AES-GCM 256-bit, PBKDF2-SHA-256 |
-| Записи | Логин, пароль, сайт, заметки, папка, кастомная иконка |
-| Пароли | Генератор внутри формы записи, просмотр через кнопку-глаз, копирование |
-| Иконки | Favicon по домену, загрузка файла, URL картинки, вставка через буфер |
-| Корзина | Мягкое удаление, восстановление, удаление навсегда |
-| Синхронизация | Koofr/WebDAV с общим мастер-паролем на устройствах |
-| Платформы | Windows EXE/installer и Android APK |
-| Android | Адаптивный мобильный интерфейс, bottom navigation, биометрический вход при поддержке устройства |
-| Диагностика | Экспорт debug logs для поиска проблем |
+- **Записи**: логин, пароль, сайт, заметка, метки, избранное, папки с вложенностью. Есть отдельный тип «Заметка» для данных без логина. Хранится история паролей (до 15 прошлых значений) и корзина.
+- **Поиск** по названию, сайту, логину, меткам и заметкам. На компьютере есть палитра команд `Ctrl+K`.
+- **Генератор**: случайные символы или фраза из слов (список EFF, 7776 слов). Показывает стойкость в битах.
+- **Проверка**: повторяющиеся, слабые и давно не менявшиеся пароли, сайты без HTTPS. Всё считается на устройстве.
+- **Быстрый вход**: PIN (6–12 цифр) на обеих платформах, отпечаток на Android.
+- **Защита**: автоблокировка по бездействию, при блокировке Windows и при уходе в фон на Android. Очистка буфера обмена, запрет скриншотов.
+- **Синхронизация** через WebDAV с аккуратным слиянием: удалённое не воскресает, при одновременной правке старый пароль сохраняется в истории.
+- **Импорт** CSV из Chrome, Firefox, Bitwarden, KeePassXC, 1Password и файлов Pandora 0.x. **Экспорт** — зашифрованный `.pdv` или CSV (после подтверждения мастер-паролем).
+- Тёмная, светлая и системная темы; пять акцентных цветов; компактный режим списка.
 
-## Безопасность
+### Горячие клавиши (Windows)
 
-Pandora шифрует данные локально перед сохранением и синхронизацией.
+| Клавиши | Действие |
+|---|---|
+| `Ctrl+K` | Палитра: найти запись или команду |
+| `Ctrl+N` | Новая запись |
+| `Ctrl+F` | Поиск |
+| `↑` `↓`, `Enter` | Переход по списку, редактировать |
+| `Ctrl+Shift+C` / `Ctrl+B` | Скопировать пароль / логин |
+| `Delete` | В корзину |
+| `Ctrl+S`, `Esc` | Сохранить / отменить правку |
+| `Ctrl+L` | Заблокировать |
 
-Текущая криптография:
+На Android: свайп от левого края — назад, долгое нажатие на запись — меню действий, шторки закрываются свайпом вниз, системная кнопка «Назад» работает везде.
 
-- PBKDF2-SHA-256;
-- 600 000 итераций для новых хранилищ;
-- AES-GCM 256-bit;
-- случайные salt и IV при шифровании.
+## Как устроена защита
 
-Ключевые ограничения:
+- Мастер-пароль → **Argon2id** (64 МиБ, 3 прохода) → ключ, которым зашифрован случайный 256-битный ключ хранилища.
+- Данные шифруются **AES-256-GCM**, при каждом сохранении с новым IV. Заголовок файла защищён от подмены (AAD).
+- Мастер-пароль не хранится нигде, даже в памяти после входа. Быстрый вход хранит только ключ хранилища: на Windows под scrypt(PIN) и DPAPI, на Android в Keystore (PIN через аппаратный HMAC, отпечаток через CryptoObject). Пять неверных PIN стирают данные быстрого входа.
+- Без телеметрии и без сторонних запросов. Сеть нужна только для вашего WebDAV.
 
-- мастер-пароль не восстанавливается;
-- без мастер-пароля расшифровать хранилище нельзя;
-- PIN защищает только локальный вход и может отличаться на устройствах;
-- после трёх неверных попыток PIN требуется мастер-пароль;
-- синхронизация передаёт только зашифрованный `.pandora` файл;
-- проект пока не проходил внешний аудит безопасности.
-
-## Синхронизация
-
-Основной рекомендуемый способ — **Koofr через WebDAV**.
-
-1. Создайте аккаунт Koofr.
-2. Создайте app password: `Account settings -> Preferences -> Password`.
-3. В Pandora укажите WebDAV URL, email Koofr и app password.
-4. Используйте одинаковый мастер-пароль на Windows и Android.
-5. Синхронизируйте устройство с актуальными данными.
-6. Синхронизируйте второе устройство.
-
-Состояние корзины синхронизируется вместе с записями: удалённая запись появляется в корзине на другом устройстве, пока не будет удалена навсегда.
-
-## Интерфейс
-
-Pandora использует один React-интерфейс, адаптированный под две платформы:
-
-- **Windows**: sidebar, command bar, список записей и правая панель деталей.
-- **Android**: компактный top bar, поиск, папки, список, bottom navigation и bottom sheet для деталей.
-
-Цель интерфейса — быстро открыть запись, скопировать логин/пароль и не отвлекаться на лишние экраны.
-
-## Сборка из исходников
-
-Требования:
-
-- Node.js;
-- npm;
-- Java 21 для Android-сборки;
-- Android SDK для APK;
-- Windows для сборки `.exe`.
-
-```bash
-npm install
-npm test -- --run
-npm run build
-```
-
-Windows installer и portable:
-
-```bash
-npm run dist:win
-```
-
-Android release APK:
-
-```bash
-npm run apk:release
-```
-
-Android script в `package.json` использует локальные пути Windows-разработчика:
-
-```text
-JAVA_HOME=C:\Program Files\Microsoft\jdk-21.0.11.10-hotspot
-ANDROID_HOME=%LOCALAPPDATA%\Android\Sdk
-```
-
-Если у вас другие пути, измените скрипт под свою систему.
+Забытый мастер-пароль восстановить нельзя: так задумано.
 
 ## Структура проекта
 
-```text
-android/              Capacitor Android project
-build/                Windows icon and build assets
-electron/             Electron main process
-public/               Static assets
-src/                  React app, crypto, sync and storage logic
-src/lib/cryptoVault.ts
-src/lib/syncEngine.ts
-src/lib/webdavSync.ts
-src/types/vault.ts
-docs/                 README assets and screenshots
+```
+src/core       чистая логика без React и платформы: криптография, формат, слияние, генератор, CSV, проверка
+src/platform   Electron, Android и dev-режим за одним интерфейсом Platform
+src/app        состояние (zustand), сценарии входа и переноса, сохранение, синхронизация WebDAV
+src/ui         интерфейс: Desktop.tsx (Windows) и Mobile.tsx (Android), общие компоненты
+electron/      main-процесс, preload, мост для чтения хранилища 0.x
+android/       проект Capacitor с нативным плагином PandoraNative (Keystore, биометрия, FLAG_SECURE)
 ```
 
-## Статус
+Раскладка выбирается по ширине окна: до 760 px — мобильная, шире — трёхпанельная.
 
-Pandora уже собирается в Windows EXE и Android APK, но остаётся ранним релизом. Перед использованием для критически важных паролей нужен внешний аудит, больше тестов и аккуратная проверка сценариев обновления, восстановления и резервного копирования.
+## Сборка
 
----
-
-<a id="english"></a>
-
-<p align="center">
-  <img src="docs/assets/pandora-logo.png" width="96" alt="Pandora logo" />
-</p>
-
-# Pandora
-
-> A local encrypted password manager for Windows and Android.
-
-Pandora is a local-first password manager with an encrypted vault, Windows desktop builds, Android APK builds and cross-device sync through Koofr/WebDAV.
-
-The interface follows a **Dark Minimalist / Cryptography / Retro Terminal** direction: monochrome, focused and intentionally quiet.
-
-> Important: Pandora is an early release. It has not passed an external security audit yet.
-
-## Download
-
-Current builds are available in [GitHub Releases](https://github.com/whoisyonaa/pandora/releases/latest).
-
-| Platform | File | Purpose |
-| --- | --- | --- |
-| Windows | `Pandora-Setup-0.2.0.exe` | Installer with in-place upgrade support |
-| Windows | `Pandora-Portable-0.2.0.exe` | Portable build |
-| Android | `Pandora-Android-0.2.0.apk` | Signed sideload APK |
-| Verification | `SHA256SUMS.txt` | Release file checksums |
-
-## Screenshots
-
-<img src="docs/screenshots/desktop-vault.png" alt="Pandora Windows vault screen" width="100%">
-
-<p align="center">
-  <img src="docs/screenshots/android-vault.png" alt="Pandora Android vault screen" width="360">
-  <img src="docs/screenshots/android-pin.png" alt="Pandora Android PIN screen" width="360">
-</p>
-
-<p align="center">
-  <img src="docs/screenshots/android-entry.png" alt="Pandora Android entry details" width="360">
-  <img src="docs/screenshots/android-settings.png" alt="Pandora Android settings" width="360">
-</p>
-
-## Features
-
-| Area | Included |
-| --- | --- |
-| Vault | Local entries, folders, search, sorting, quick preview |
-| Security | Master password, local PIN, Android biometrics, AES-GCM 256-bit and PBKDF2-SHA-256 |
-| Entries | Login, password, site, notes, folder, custom icon |
-| Passwords | Built-in generator, reveal button, copy actions |
-| Icons | Favicon by domain, local upload, image URL, clipboard paste |
-| Trash | Soft delete, restore, permanent delete |
-| Sync | Koofr/WebDAV with one shared master password across devices |
-| Platforms | Windows EXE/installer and Android APK |
-| Android | Adaptive mobile layout, bottom navigation, biometric unlock when supported |
-| Diagnostics | Exportable debug logs |
-
-## Security
-
-Pandora encrypts vault data locally before saving or syncing it.
-
-Current crypto implementation:
-
-- PBKDF2-SHA-256;
-- 600,000 iterations for new vaults;
-- AES-GCM 256-bit;
-- random salt and IV for encryption.
-
-Important notes:
-
-- there is no master password recovery;
-- the vault cannot be decrypted without the master password;
-- the PIN protects local access only and may differ between devices;
-- after three invalid PIN attempts, the master password is required;
-- sync uploads only an encrypted `.pandora` file;
-- the project has not passed an external security audit yet.
-
-## Sync
-
-The recommended sync method is **Koofr through WebDAV**.
-
-1. Create a Koofr account.
-2. Create an app password: `Account settings -> Preferences -> Password`.
-3. Enter WebDAV URL, Koofr email and app password in Pandora.
-4. Use the same master password on Windows and Android.
-5. Sync from the device that has the newest data.
-6. Sync from the second device.
-
-Trash state is synced too: a deleted entry appears in trash on the other device until it is permanently deleted.
-
-## Build From Source
+Нужны Node.js 20+, для Android — JDK 21 и Android SDK 35.
 
 ```bash
-npm install
-npm test -- --run
-npm run build
+npm ci
+npm run check          # типы, тесты (vitest) и тест main-процесса Electron
+npm run dev            # интерфейс в браузере, только для разработки
+npm run electron:dev   # приложение Windows из текущей сборки
+npm run dist:win       # установщик и portable в release/
+npm run apk:release    # подписанный APK (нужен ключ, см. ниже)
 ```
 
-Windows installer and portable app:
+**Подпись APK.** `android/app/build.gradle` берёт ключ из `~/.pandora-signing/pandora-release.jks` и `keystore.properties`, как и в 0.x. Подписывайте 1.0 **тем же ключом**, иначе Android не поставит обновление поверх, и старое хранилище будет недоступно.
 
-```bash
-npm run dist:win
-```
+## Лицензия
 
-Android release APK:
-
-```bash
-npm run apk:release
-```
-
-## Project Status
-
-Pandora already builds as a Windows EXE and Android APK, but it is still an early release. Before using it for critical passwords, it needs an external audit, broader testing and careful validation of update, recovery and backup scenarios.
+См. исходный репозиторий.

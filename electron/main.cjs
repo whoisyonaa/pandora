@@ -1,368 +1,585 @@
-const { app, BrowserWindow, ipcMain, safeStorage, shell } = require("electron");
-const crypto = require("crypto");
-const dgram = require("dgram");
-const fs = require("fs");
-const http = require("http");
-const os = require("os");
-const path = require("path");
+"use strict";
+/**
+ * Pandora 1.0 — Electron main process.
+ *
+ * Security model
+ *  - The UI is served from a custom privileged scheme (app://pandora) with a strict CSP; no file:// pages
+ *    except the hidden legacy bridge that reads the 0.x localStorage vault.
+ *  - Renderer: sandbox, contextIsolation, no node, no webviews, no navigation, no new windows, no permissions.
+ *  - Every IPC handler checks that the sender is the main frame of app://pandora.
+ *  - The vault file is written atomically (tmp + fsync + rename) with rotating backups.
+ *  - Quick unlock stores the *vault key* (never the master password) wrapped with scrypt(PIN) and then DPAPI
+ *    (safeStorage). Five wrong PINs wipe the blob.
+ */
+const { app, BrowserWindow, ipcMain, protocol, net, session, safeStorage, clipboard, dialog, shell, powerMonitor, nativeTheme } = require("electron");
+const crypto = require("node:crypto");
+const fs = require("node:fs");
+const fsp = require("node:fs/promises");
+const path = require("node:path");
+const { pathToFileURL } = require("node:url");
 
-let mainWindow = null;
-let syncServer = null;
-let syncState = null;
-let discoverySocket = null;
-let discoveryTimer = null;
-const discoveryPort = 45454;
-const pinIterations = 310000;
+const APP_ID = "com.pandora.passwords";
+const SCHEME = "app";
+const HOST = "pandora";
+const ORIGIN = `${SCHEME}://${HOST}`;
+const LEGACY_KEY = "pandora.encryptedVault.v1";
+const MAX_VAULT_BYTES = 64 * 1024 * 1024;
+const BACKUP_KEEP = 5;
+const BACKUP_MIN_INTERVAL_MS = 15 * 60 * 1000;
+const PIN_ATTEMPTS = 5;
+const SCRYPT = { N: 1 << 16, r: 8, p: 1, maxmem: 160 * 1024 * 1024 };
 
-function authFilePath() {
-  return path.join(app.getPath("userData"), "device-auth.json");
+const CSP = [
+  "default-src 'self'",
+  "script-src 'self' 'wasm-unsafe-eval'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data:",
+  "font-src 'self'",
+  "connect-src 'self'",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "form-action 'none'",
+  "frame-ancestors 'none'",
+].join("; ");
+
+app.setAppUserModelId(APP_ID);
+// Same productName → same userData folder as 0.x, so the legacy localStorage and the old auth file are found.
+app.setName("Pandora");
+
+protocol.registerSchemesAsPrivileged([
+  { scheme: SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, codeCache: true } },
+]);
+
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on("second-instance", () => {
+    if (!mainWindow) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.focus();
+  });
 }
 
-function readAuthState() {
+/** @type {BrowserWindow | null} */
+let mainWindow = null;
+
+const userData = () => app.getPath("userData");
+const vaultPath = () => path.join(userData(), "vault.pdv");
+const backupDir = () => path.join(userData(), "backups");
+const unlockPath = () => path.join(userData(), "quick-unlock.v2.json");
+const legacyAuthPath = () => path.join(userData(), "device-auth.json");
+const windowStatePath = () => path.join(userData(), "window.json");
+const distDir = () => path.join(__dirname, "..", "dist");
+
+/* ---------------------------------------------------------------- helpers */
+
+function assertSender(event) {
+  const frame = event.senderFrame;
+  if (!frame || frame !== event.sender.mainFrame) throw new Error("Недоверенный источник.");
+  let url;
   try {
-    return JSON.parse(fs.readFileSync(authFilePath(), "utf8"));
+    url = new URL(frame.url);
   } catch {
-    return null;
+    throw new Error("Недоверенный источник.");
+  }
+  if (url.protocol !== `${SCHEME}:` || url.host !== HOST) throw new Error("Недоверенный источник.");
+  if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error("Недоверенный источник.");
+}
+
+function handle(channel, fn) {
+  ipcMain.handle(channel, async (event, ...args) => {
+    assertSender(event);
+    return fn(...args);
+  });
+}
+
+function str(value, max = 4096) {
+  if (typeof value !== "string" || value.length > max) throw new Error("Некорректные данные.");
+  return value;
+}
+
+async function atomicWrite(file, text) {
+  await fsp.mkdir(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+  const fh = await fsp.open(tmp, "w", 0o600);
+  try {
+    await fh.writeFile(text, "utf8");
+    await fh.sync();
+  } finally {
+    await fh.close();
+  }
+  // Antivirus and indexers on Windows sometimes hold the target for a moment.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await fsp.rename(tmp, file);
+      return;
+    } catch (error) {
+      if (attempt >= 5 || !["EPERM", "EBUSY", "EACCES"].includes(error.code)) {
+        await fsp.rm(tmp, { force: true }).catch(() => undefined);
+        throw error;
+      }
+      await new Promise((r) => setTimeout(r, 60 * (attempt + 1)));
+    }
   }
 }
 
-function writeAuthState(state) {
-  const target = authFilePath();
-  fs.mkdirSync(path.dirname(target), { recursive: true });
-  const temporary = `${target}.tmp`;
-  fs.writeFileSync(temporary, JSON.stringify(state), { encoding: "utf8", mode: 0o600 });
-  fs.renameSync(temporary, target);
+async function readIfExists(file) {
+  try {
+    return await fsp.readFile(file, "utf8");
+  } catch (error) {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  }
+}
+
+/* ---------------------------------------------------------------- vault file */
+
+function looksLikeVault(text) {
+  try {
+    const value = JSON.parse(text);
+    return value && typeof value === "object" && value.format === "pandora-vault" && value.version === 2;
+  } catch {
+    return false;
+  }
+}
+
+async function listBackups() {
+  try {
+    const names = await fsp.readdir(backupDir());
+    const items = [];
+    for (const name of names) {
+      if (!/^vault-\d{8}T\d{6}Z(-\d+)?\.pdv$/.test(name)) continue;
+      const stat = await fsp.stat(path.join(backupDir(), name));
+      items.push({ name, at: stat.mtime.toISOString() });
+    }
+    return items.sort((a, b) => b.at.localeCompare(a.at));
+  } catch (error) {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  }
+}
+
+async function rotateBackup() {
+  const current = await readIfExists(vaultPath());
+  if (!current || !looksLikeVault(current)) return;
+  const backups = await listBackups();
+  if (backups[0] && Date.now() - Date.parse(backups[0].at) < BACKUP_MIN_INTERVAL_MS) return;
+  const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
+  let name = `vault-${stamp}.pdv`;
+  if (backups.some((b) => b.name === name)) name = `vault-${stamp}-${Date.now() % 1000}.pdv`;
+  await atomicWrite(path.join(backupDir(), name), current);
+  for (const old of (await listBackups()).slice(BACKUP_KEEP)) {
+    await fsp.rm(path.join(backupDir(), old.name), { force: true }).catch(() => undefined);
+  }
+}
+
+let writeChain = Promise.resolve();
+
+handle("vault:read", () => readIfExists(vaultPath()));
+
+handle("vault:write", (text) => {
+  str(text, MAX_VAULT_BYTES);
+  if (!looksLikeVault(text)) throw new Error("Отказ: это не файл хранилища Pandora 1.0.");
+  // Serialize writes in the main process too, so two renderer calls can never interleave on disk.
+  const job = writeChain.then(async () => {
+    await rotateBackup().catch(() => undefined);
+    await atomicWrite(vaultPath(), text);
+    const back = await fsp.readFile(vaultPath(), "utf8");
+    if (back !== text) throw new Error("Файл записался с ошибкой. Данные не потеряны: попробуйте ещё раз.");
+    // The 0.x quick-unlock file held the master password (DPAPI). Once a 1.0 vault exists it is useless and risky.
+    await fsp.rm(legacyAuthPath(), { force: true }).catch(() => undefined);
+  });
+  writeChain = job.catch(() => undefined);
+  return job;
+});
+
+handle("vault:backups", () => listBackups());
+
+handle("vault:readBackup", (name) => {
+  str(name, 64);
+  if (!/^vault-\d{8}T\d{6}Z(-\d+)?\.pdv$/.test(name)) throw new Error("Некорректное имя копии.");
+  return fsp.readFile(path.join(backupDir(), name), "utf8");
+});
+
+/* ---------------------------------------------------------------- legacy (0.x) vault */
+
+/**
+ * Pandora 0.x stored its vault in localStorage of the file:// origin. We open an invisible, sandboxed file:// page
+ * in the same default session and read or remove that single key. No preload, no node, nothing else runs there.
+ */
+async function withLegacyPage(script) {
+  const win = new BrowserWindow({
+    show: false,
+    width: 200,
+    height: 200,
+    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: true, devTools: false },
+  });
+  try {
+    win.webContents.on("will-navigate", (e) => e.preventDefault());
+    win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    await win.loadFile(path.join(__dirname, "legacy-bridge.html"));
+    return await win.webContents.executeJavaScript(script, true);
+  } finally {
+    win.destroy();
+  }
+}
+
+handle("legacy:read", async () => {
+  const value = await withLegacyPage(`localStorage.getItem(${JSON.stringify(LEGACY_KEY)})`).catch(() => null);
+  return typeof value === "string" && value.length <= MAX_VAULT_BYTES ? value : null;
+});
+
+handle("legacy:clear", async () => {
+  await withLegacyPage(
+    `(() => { for (const k of Object.keys(localStorage)) if (k.startsWith("pandora.")) localStorage.removeItem(k); return true; })()`,
+  );
+  await fsp.rm(legacyAuthPath(), { force: true }).catch(() => undefined);
+});
+
+/* ---------------------------------------------------------------- quick unlock (PIN) */
+
+function scryptKey(pin, salt) {
+  return new Promise((resolve, reject) =>
+    crypto.scrypt(pin.normalize("NFKC"), salt, 32, SCRYPT, (err, key) => (err ? reject(err) : resolve(key))),
+  );
+}
+
+function readUnlock() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(unlockPath(), "utf8"));
+    if (raw && raw.v === 2 && typeof raw.blob === "string") return raw;
+  } catch {
+    /* absent or damaged */
+  }
+  return null;
+}
+
+async function writeUnlock(state) {
+  await atomicWrite(unlockPath(), JSON.stringify(state));
+}
+
+async function wipeUnlock() {
+  const file = unlockPath();
+  try {
+    const size = fs.statSync(file).size;
+    fs.writeFileSync(file, crypto.randomBytes(Math.max(size, 64)));
+  } catch {
+    /* nothing to overwrite */
+  }
+  await fsp.rm(file, { force: true });
 }
 
 function validPin(pin) {
-  return typeof pin === "string" && /^\d{4,}$/.test(pin);
+  return typeof pin === "string" && /^\d{6,12}$/.test(pin);
 }
 
-function pinDigest(pin, salt) {
-  return crypto.pbkdf2Sync(pin, Buffer.from(salt, "base64"), pinIterations, 32, "sha256").toString("base64");
-}
-
-function secureEqual(left, right) {
-  const first = Buffer.from(left || "", "base64");
-  const second = Buffer.from(right || "", "base64");
-  return first.length === second.length && crypto.timingSafeEqual(first, second);
-}
-
-function protectMasterPassword(masterPassword) {
-  if (!safeStorage.isEncryptionAvailable()) throw new Error("Windows DPAPI недоступен.");
-  return safeStorage.encryptString(masterPassword).toString("base64");
-}
-
-function revealMasterPassword(state) {
-  if (!safeStorage.isEncryptionAvailable()) throw new Error("Windows DPAPI недоступен.");
-  return safeStorage.decryptString(Buffer.from(state.encryptedMasterPassword, "base64"));
-}
-
-function nextAuthState(masterPassword, pin) {
-  if (typeof masterPassword !== "string" || masterPassword.length < 8) throw new Error("Мастер-пароль должен содержать минимум 8 символов.");
-  if (!validPin(pin)) throw new Error("PIN должен содержать минимум 4 цифры.");
-  const salt = crypto.randomBytes(16).toString("base64");
+handle("unlock:status", async () => {
+  const state = readUnlock();
   return {
-    version: 1,
-    salt,
-    pinHash: pinDigest(pin, salt),
-    encryptedMasterPassword: protectMasterPassword(masterPassword),
-    failedAttempts: 0,
+    pin: Boolean(state),
+    biometric: false,
+    biometricAvailable: false,
+    attemptsLeft: state ? PIN_ATTEMPTS - state.failures : PIN_ATTEMPTS,
+    keyId: state ? state.keyId : null,
   };
+});
+
+handle("unlock:enrollPin", async (key, keyId, pin) => {
+  str(key, 128);
+  str(keyId, 128);
+  if (!validPin(pin)) throw new Error("PIN должен состоять из 6–12 цифр.");
+  if (!safeStorage.isEncryptionAvailable()) throw new Error("Защищённое хранилище Windows недоступно.");
+  const raw = Buffer.from(key, "base64");
+  if (raw.length !== 32) throw new Error("Некорректный ключ.");
+  const salt = crypto.randomBytes(16);
+  const iv = crypto.randomBytes(12);
+  const kek = await scryptKey(pin, salt);
+  const cipher = crypto.createCipheriv("aes-256-gcm", kek, iv);
+  cipher.setAAD(Buffer.from(`pandora/quick-unlock/${keyId}`));
+  const wrapped = Buffer.concat([cipher.update(raw), cipher.final(), cipher.getAuthTag()]);
+  kek.fill(0);
+  raw.fill(0);
+  const inner = JSON.stringify({ salt: salt.toString("base64"), iv: iv.toString("base64"), wrapped: wrapped.toString("base64") });
+  const blob = safeStorage.encryptString(inner).toString("base64");
+  await writeUnlock({ v: 2, keyId, blob, failures: 0 });
+});
+
+handle("unlock:unlockPin", async (pin) => {
+  const state = readUnlock();
+  if (!state) throw new Error("Быстрый вход не настроен.");
+  if (!validPin(pin)) return { attemptsLeft: PIN_ATTEMPTS - state.failures };
+  let inner;
+  try {
+    inner = JSON.parse(safeStorage.decryptString(Buffer.from(state.blob, "base64")));
+  } catch {
+    await wipeUnlock();
+    throw new Error("Данные быстрого входа повреждены. Войдите по мастер-паролю.");
+  }
+  const kek = await scryptKey(pin, Buffer.from(inner.salt, "base64"));
+  try {
+    const data = Buffer.from(inner.wrapped, "base64");
+    const decipher = crypto.createDecipheriv("aes-256-gcm", kek, Buffer.from(inner.iv, "base64"));
+    decipher.setAAD(Buffer.from(`pandora/quick-unlock/${state.keyId}`));
+    decipher.setAuthTag(data.subarray(data.length - 16));
+    const raw = Buffer.concat([decipher.update(data.subarray(0, data.length - 16)), decipher.final()]);
+    if (state.failures) await writeUnlock({ ...state, failures: 0 });
+    const key = raw.toString("base64");
+    raw.fill(0);
+    return { key, keyId: state.keyId, attemptsLeft: PIN_ATTEMPTS };
+  } catch {
+    const failures = state.failures + 1;
+    if (failures >= PIN_ATTEMPTS) {
+      await wipeUnlock();
+      return { attemptsLeft: 0 };
+    }
+    await writeUnlock({ ...state, failures });
+    return { attemptsLeft: PIN_ATTEMPTS - failures };
+  } finally {
+    kek.fill(0);
+  }
+});
+
+handle("unlock:enrollBiometric", () => {
+  throw new Error("Биометрия на компьютере пока не поддерживается.");
+});
+handle("unlock:unlockBiometric", () => {
+  throw new Error("Биометрия на компьютере пока не поддерживается.");
+});
+handle("unlock:disableBiometric", () => undefined);
+handle("unlock:clear", () => wipeUnlock());
+
+/* ---------------------------------------------------------------- network (WebDAV) */
+
+const ALLOWED_METHODS = new Set(["GET", "PUT", "HEAD", "PROPFIND", "MKCOL"]);
+const ALLOWED_HEADERS = new Set(["authorization", "content-type", "depth", "if-match", "if-none-match", "accept"]);
+
+handle("http:request", async (request) => {
+  if (!request || typeof request !== "object") throw new Error("Некорректный запрос.");
+  const method = str(request.method, 16);
+  if (!ALLOWED_METHODS.has(method)) throw new Error("Метод запрещён.");
+  const url = new URL(str(request.url, 2048));
+  if (url.protocol !== "https:") throw new Error("Разрешены только адреса https://");
+  if (url.username || url.password) throw new Error("Логин и пароль не указывают в адресе.");
+  const headers = {};
+  for (const [k, v] of Object.entries(request.headers || {})) {
+    if (ALLOWED_HEADERS.has(k.toLowerCase())) headers[k] = str(v, 8192);
+  }
+  const body = request.body === undefined ? undefined : str(request.body, MAX_VAULT_BYTES);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 30_000);
+  try {
+    const res = await net.fetch(url.toString(), {
+      method,
+      headers,
+      body,
+      redirect: "error",
+      credentials: "omit",
+      cache: "no-store",
+      signal: controller.signal,
+    });
+    const text = await res.text();
+    const out = {};
+    res.headers.forEach((value, key) => {
+      out[key.toLowerCase()] = value;
+    });
+    return { status: res.status, body: text.slice(0, MAX_VAULT_BYTES), headers: out };
+  } catch (error) {
+    throw new Error(error.name === "AbortError" ? "Сервер не ответил за 30 секунд." : `Нет связи с сервером: ${error.message}`);
+  } finally {
+    clearTimeout(timer);
+  }
+});
+
+/* ---------------------------------------------------------------- clipboard, screen, files, links */
+
+let clipboardTimer = null;
+handle("copySecret", (text, seconds) => {
+  str(text, 100_000);
+  clipboard.writeText(text);
+  if (clipboardTimer) clearTimeout(clipboardTimer);
+  const s = Number(seconds);
+  if (s > 0) {
+    clipboardTimer = setTimeout(() => {
+      clipboardTimer = null;
+      if (clipboard.readText() === text) clipboard.clear();
+    }, Math.min(s, 600) * 1000);
+  }
+});
+
+handle("setScreenProtection", (enabled) => {
+  mainWindow?.setContentProtection(Boolean(enabled));
+});
+
+handle("saveExport", async (fileName, text) => {
+  str(fileName, 200);
+  str(text, MAX_VAULT_BYTES);
+  const safeName = fileName.replace(/[\\/:*?"<>|]/g, "_");
+  const ext = path.extname(safeName).slice(1) || "txt";
+  const result = await dialog.showSaveDialog(mainWindow, {
+    defaultPath: path.join(app.getPath("downloads"), safeName),
+    filters: [{ name: ext.toUpperCase(), extensions: [ext] }],
+  });
+  if (result.canceled || !result.filePath) return "cancelled";
+  await atomicWrite(result.filePath, text);
+  return "saved";
+});
+
+handle("openExternal", async (url) => {
+  const target = new URL(str(url, 2048));
+  if (target.protocol !== "https:" && target.protocol !== "http:") throw new Error("Ссылка не поддерживается.");
+  await shell.openExternal(target.toString());
+});
+
+ipcMain.on("setTitleBarTheme", (event, theme) => {
+  try {
+    assertSender(event);
+  } catch {
+    return;
+  }
+  applyTitleBarTheme(theme === "light" ? "light" : "dark");
+});
+
+function applyTitleBarTheme(theme) {
+  if (!mainWindow || process.platform !== "win32") return;
+  const light = theme === "light";
+  mainWindow.setTitleBarOverlay({ color: light ? "#f5f5f3" : "#0c0c0d", symbolColor: light ? "#18181b" : "#ececee", height: 46 });
+  mainWindow.setBackgroundColor(light ? "#f5f5f3" : "#0c0c0d");
 }
 
-function assertTrustedSender(event) {
-  const senderUrl = event.senderFrame?.url || "";
-  if (!senderUrl.startsWith("file://")) throw new Error("Недоверенный источник IPC.");
+/* ---------------------------------------------------------------- protocol */
+
+function registerAppProtocol() {
+  protocol.handle(SCHEME, async (request) => {
+    const url = new URL(request.url);
+    if (url.host !== HOST || request.method !== "GET") return new Response("Not found", { status: 404 });
+    let rel = decodeURIComponent(url.pathname);
+    if (rel === "/" || rel === "") rel = "/index.html";
+    const root = distDir();
+    const file = path.normalize(path.join(root, rel));
+    if (file !== root && !file.startsWith(root + path.sep)) return new Response("Forbidden", { status: 403 });
+    let target = file;
+    if (!fs.existsSync(target) || fs.statSync(target).isDirectory()) target = path.join(root, "index.html");
+    const res = await net.fetch(pathToFileURL(target).toString());
+    const headers = new Headers(res.headers);
+    headers.set("Content-Security-Policy", CSP);
+    headers.set("X-Content-Type-Options", "nosniff");
+    headers.set("Cross-Origin-Opener-Policy", "same-origin");
+    headers.set("Referrer-Policy", "no-referrer");
+    headers.set("Cache-Control", "no-store");
+    if (target.endsWith(".wasm")) headers.set("Content-Type", "application/wasm");
+    return new Response(res.body, { status: res.status, headers });
+  });
+}
+
+/* ---------------------------------------------------------------- window */
+
+function readWindowState() {
+  try {
+    const s = JSON.parse(fs.readFileSync(windowStatePath(), "utf8"));
+    if (Number.isFinite(s.width) && Number.isFinite(s.height)) return s;
+  } catch {
+    /* default */
+  }
+  return { width: 1240, height: 800 };
 }
 
 function iconPath() {
-  return app.isPackaged
-    ? path.join(process.resourcesPath, "icon.ico")
-    : path.join(__dirname, "..", "build", "icon.ico");
+  return app.isPackaged ? path.join(process.resourcesPath, "icon.ico") : path.join(__dirname, "..", "build", "icon.ico");
 }
 
 function createWindow() {
-  const window = new BrowserWindow({
-    width: 1180,
-    height: 760,
-    minWidth: 920,
-    minHeight: 620,
-    backgroundColor: "#000000",
+  const state = readWindowState();
+  const dark = nativeTheme.shouldUseDarkColors;
+  mainWindow = new BrowserWindow({
+    width: state.width,
+    height: state.height,
+    x: state.x,
+    y: state.y,
+    minWidth: 820,
+    minHeight: 560,
+    show: false,
     title: "Pandora",
     icon: iconPath(),
+    backgroundColor: dark ? "#0c0c0d" : "#f5f5f3",
+    titleBarStyle: "hidden",
+    titleBarOverlay: { color: dark ? "#0c0c0d" : "#f5f5f3", symbolColor: dark ? "#ececee" : "#18181b", height: 46 },
     webPreferences: {
-      contextIsolation: true,
-      nodeIntegration: false,
       preload: path.join(__dirname, "preload.cjs"),
       sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      webviewTag: false,
+      spellcheck: false,
+      devTools: !app.isPackaged,
+      safeDialogs: true,
+      navigateOnDragDrop: false,
+      additionalArguments: [`--pandora-version=${app.getVersion()}`],
     },
   });
-
-  mainWindow = window;
+  if (state.maximized) mainWindow.maximize();
   mainWindow.removeMenu();
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    let target;
+  mainWindow.once("ready-to-show", () => mainWindow?.show());
+
+  const wc = mainWindow.webContents;
+  wc.setWindowOpenHandler(({ url }) => {
     try {
-      target = new URL(url);
+      const target = new URL(url);
+      if (target.protocol === "https:" || target.protocol === "http:") void shell.openExternal(target.toString());
     } catch {
-      return { action: "deny" };
+      /* ignore */
     }
-    if (target.protocol === "https:" || target.protocol === "http:") shell.openExternal(target.toString());
     return { action: "deny" };
   });
-  mainWindow.loadFile(path.join(__dirname, "..", "dist", "index.html"));
-}
+  wc.on("will-navigate", (event, url) => {
+    if (!url.startsWith(`${ORIGIN}/`)) event.preventDefault();
+  });
+  wc.on("will-redirect", (event, url) => {
+    if (!url.startsWith(`${ORIGIN}/`)) event.preventDefault();
+  });
+  wc.on("will-attach-webview", (event) => event.preventDefault());
 
-function localAddresses(port) {
-  return Object.values(os.networkInterfaces())
-    .flat()
-    .filter((item) => item && item.family === "IPv4" && !item.internal)
-    .map((item) => item.address)
-    .sort((left, right) => addressPriority(left) - addressPriority(right))
-    .map((address) => `http://${address}:${port}`);
-}
-
-function addressPriority(address) {
-  if (address.startsWith("192.168.")) return 0;
-  if (address.startsWith("10.")) return 1;
-  const second = Number(address.split(".")[1]);
-  if (address.startsWith("172.") && second >= 16 && second <= 31) return 2;
-  if (address.startsWith("169.254.")) return 20;
-  return 10;
-}
-
-function setCors(response) {
-  response.setHeader("Access-Control-Allow-Origin", "*");
-  response.setHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
-  response.setHeader("Access-Control-Allow-Headers", "Content-Type");
-}
-
-function stopSyncServer() {
-  stopDiscovery();
-  if (syncServer) {
-    syncServer.close();
-    syncServer = null;
-  }
-  syncState = null;
-}
-
-function startDiscovery(session) {
-  stopDiscovery();
-  discoverySocket = dgram.createSocket("udp4");
-  discoverySocket.bind(() => {
-    discoverySocket?.setBroadcast(true);
+  const saveState = () => {
+    if (!mainWindow || mainWindow.isMinimized()) return;
+    const b = mainWindow.getNormalBounds();
+    fs.writeFile(windowStatePath(), JSON.stringify({ ...b, maximized: mainWindow.isMaximized() }), () => undefined);
+  };
+  mainWindow.on("close", saveState);
+  mainWindow.on("closed", () => {
+    mainWindow = null;
   });
 
-  const sendBeacon = () => {
-    if (!discoverySocket || !syncState) return;
-    const payload = Buffer.from(
-      JSON.stringify({
-        type: "pandora-sync-host",
-        name: os.hostname(),
-        code: session.code,
-        urls: session.urls,
-        at: new Date().toISOString(),
-      }),
-      "utf8",
-    );
-    discoverySocket.send(payload, discoveryPort, "255.255.255.255");
-  };
-
-  discoveryTimer = setInterval(sendBeacon, 1000);
-  sendBeacon();
+  void mainWindow.loadURL(`${ORIGIN}/index.html`);
 }
 
-function stopDiscovery() {
-  if (discoveryTimer) {
-    clearInterval(discoveryTimer);
-    discoveryTimer = null;
-  }
-  if (discoverySocket) {
-    discoverySocket.close();
-    discoverySocket = null;
-  }
+function sendLock() {
+  mainWindow?.webContents.send("system:lock");
 }
-
-function readBody(request) {
-  return new Promise((resolve, reject) => {
-    let body = "";
-    request.setEncoding("utf8");
-    request.on("data", (chunk) => {
-      body += chunk;
-      if (body.length > 12_000_000) {
-        reject(new Error("Payload is too large"));
-        request.destroy();
-      }
-    });
-    request.on("end", () => resolve(body));
-    request.on("error", reject);
-  });
-}
-
-ipcMain.handle("sync:start", async (_event, rawVault) => {
-  throw new Error("Локальная синхронизация по Wi-Fi отключена. Используйте Koofr/WebDAV.");
-  /* c8 ignore start -- retained only for reading legacy sessions */
-  stopSyncServer();
-  const code = String(Math.floor(100000 + Math.random() * 900000));
-  syncState = {
-    code,
-    rawVault,
-    receivedVault: null,
-  };
-
-  syncServer = http.createServer(async (request, response) => {
-    setCors(response);
-    if (request.method === "OPTIONS") {
-      response.writeHead(204);
-      response.end();
-      return;
-    }
-
-    const requestUrl = new URL(request.url || "/", "http://127.0.0.1");
-    const validCode = requestUrl.searchParams.get("code") === syncState?.code;
-    if (!validCode) {
-      response.writeHead(403, { "Content-Type": "application/json" });
-      response.end(JSON.stringify({ error: "Неверный код синхронизации" }));
-      return;
-    }
-
-    try {
-      if (request.method === "GET" && requestUrl.pathname === "/vault") {
-        response.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
-        response.end(syncState.rawVault);
-        return;
-      }
-
-      if (request.method === "POST" && requestUrl.pathname === "/vault") {
-        syncState.receivedVault = await readBody(request);
-        mainWindow?.webContents.send("sync:received");
-        response.writeHead(200, { "Content-Type": "application/json" });
-        response.end(JSON.stringify({ ok: true }));
-        return;
-      }
-
-      response.writeHead(404, { "Content-Type": "application/json" });
-      response.end(JSON.stringify({ error: "Не найдено" }));
-    } catch (error) {
-      response.writeHead(500, { "Content-Type": "application/json" });
-      response.end(JSON.stringify({ error: error.message || "Ошибка синхронизации" }));
-    }
-  });
-
-  await new Promise((resolve, reject) => {
-    syncServer.once("error", reject);
-    syncServer.listen(0, "0.0.0.0", resolve);
-  });
-
-  const port = syncServer.address().port;
-  const session = {
-    code,
-    urls: localAddresses(port),
-  };
-  startDiscovery(session);
-  return session;
-  /* c8 ignore stop */
-});
-
-ipcMain.handle("sync:stop", () => {
-  stopSyncServer();
-});
-
-ipcMain.handle("sync:get-received", () => syncState?.receivedVault || null);
-
-ipcMain.handle("sync:clear-received", () => {
-  if (syncState) syncState.receivedVault = null;
-});
-
-ipcMain.handle("sync:is-available", () => false);
-
-ipcMain.handle("auth:status", (event) => {
-  assertTrustedSender(event);
-  const state = readAuthState();
-  return { configured: Boolean(state?.encryptedMasterPassword && state?.pinHash), failedAttempts: state?.failedAttempts || 0 };
-});
-
-ipcMain.handle("auth:setup", (event, { masterPassword, pin }) => {
-  assertTrustedSender(event);
-  writeAuthState(nextAuthState(masterPassword, pin));
-});
-
-ipcMain.handle("auth:unlock-pin", (event, { pin }) => {
-  assertTrustedSender(event);
-  const state = readAuthState();
-  if (!state) throw new Error("Локальный PIN ещё не настроен.");
-  if ((state.failedAttempts || 0) >= 3) {
-    return {
-      failedAttempts: 3,
-      remainingAttempts: 0,
-      requiresMasterPassword: true,
-    };
-  }
-  if (!validPin(pin) || !secureEqual(pinDigest(pin, state.salt), state.pinHash)) {
-    state.failedAttempts = Math.min((state.failedAttempts || 0) + 1, 3);
-    writeAuthState(state);
-    return {
-      failedAttempts: state.failedAttempts,
-      remainingAttempts: Math.max(0, 3 - state.failedAttempts),
-      requiresMasterPassword: state.failedAttempts >= 3,
-    };
-  }
-  state.failedAttempts = 0;
-  writeAuthState(state);
-  return {
-    masterPassword: revealMasterPassword(state),
-    failedAttempts: 0,
-    remainingAttempts: 3,
-    requiresMasterPassword: false,
-  };
-});
-
-ipcMain.handle("auth:update-pin", (event, { masterPassword, pin }) => {
-  assertTrustedSender(event);
-  const state = readAuthState();
-  if (!state || revealMasterPassword(state) !== masterPassword) throw new Error("Неверный мастер-пароль.");
-  writeAuthState(nextAuthState(masterPassword, pin));
-});
-
-ipcMain.handle("auth:update-master", (event, { masterPassword }) => {
-  assertTrustedSender(event);
-  const state = readAuthState();
-  if (!state) throw new Error("Локальная авторизация не настроена.");
-  if (typeof masterPassword !== "string" || masterPassword.length < 8) throw new Error("Мастер-пароль должен содержать минимум 8 символов.");
-  state.encryptedMasterPassword = protectMasterPassword(masterPassword);
-  state.failedAttempts = 0;
-  writeAuthState(state);
-});
-
-ipcMain.handle("auth:reset-failures", (event) => {
-  assertTrustedSender(event);
-  const state = readAuthState();
-  if (!state) return;
-  state.failedAttempts = 0;
-  writeAuthState(state);
-});
-
-ipcMain.handle("auth:clear", (event) => {
-  assertTrustedSender(event);
-  try {
-    fs.rmSync(authFilePath(), { force: true });
-  } catch {
-    // The vault reset still succeeds if the credential file was already absent.
-  }
-});
-
-app.on("before-quit", stopSyncServer);
 
 app.whenReady().then(() => {
-  app.setAppUserModelId("com.pandora.passwords");
+  const ses = session.defaultSession;
+  ses.setPermissionRequestHandler((_wc, permission, callback) => callback(permission === "clipboard-sanitized-write"));
+  ses.setPermissionCheckHandler((_wc, permission) => permission === "clipboard-sanitized-write");
+  ses.setSpellCheckerEnabled(false);
+  ses.on("will-download", (event) => event.preventDefault());
+
+  registerAppProtocol();
   createWindow();
 
-  app.on("activate", () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
-  });
+  powerMonitor.on("lock-screen", sendLock);
+  powerMonitor.on("suspend", sendLock);
+  powerMonitor.on("user-did-resign-active", sendLock);
 });
 
-app.on("window-all-closed", () => {
-  if (process.platform !== "darwin") app.quit();
+app.on("web-contents-created", (_e, contents) => {
+  contents.on("will-attach-webview", (event) => event.preventDefault());
 });
+
+app.on("before-quit", () => {
+  if (clipboardTimer) {
+    clearTimeout(clipboardTimer);
+    clipboardTimer = null;
+    clipboard.clear();
+  }
+});
+
+app.on("window-all-closed", () => app.quit());

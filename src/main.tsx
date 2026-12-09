@@ -1,42 +1,30 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
-import App from "./App";
-import "./styles.css";
+import { boot, errorText } from "./app/store";
+import { initPlatform } from "./platform";
+import { App, Unsupported } from "./ui/App";
+import { applyPrefs } from "./ui/prefs";
+import "./ui/styles.css";
 
-declare global {
-  interface Window {
-    Capacitor?: unknown;
-  }
-}
+const root = ReactDOM.createRoot(document.getElementById("root")!);
 
-function isPackagedSurface() {
-  const userAgent = navigator.userAgent.toLowerCase();
-  const previewPlatform = import.meta.env.DEV ? new URLSearchParams(window.location.search).get("platform") : null;
-  if (previewPlatform === "android") document.documentElement.classList.add("android-native");
-  if (previewPlatform === "electron") document.documentElement.classList.add("electron-windows");
-  if (userAgent.includes("android")) {
-    document.documentElement.classList.add("android-native");
+async function start() {
+  applyPrefs();
+  const platform = await initPlatform();
+  if (!platform) {
+    root.render(<Unsupported message="Pandora работает как приложение для Windows и Android. В обычном браузере хранилище не открывается." />);
+    return;
   }
-  if (userAgent.includes("electron")) {
-    document.documentElement.classList.add("electron-windows");
-  }
-  return userAgent.includes("electron") || Boolean(window.Capacitor) || previewPlatform === "android" || previewPlatform === "electron";
-}
-
-function BrowserDisabled() {
-  return (
-    <main className="unsupported-screen">
-      <section>
-        <img src="./pandoralogo.png" alt="Pandora" />
-        <h1>Pandora запускается только как программа или Android-приложение</h1>
-        <p>Обычная браузерная версия отключена. Используйте Windows .exe или APK.</p>
-      </section>
-    </main>
+  root.render(
+    <React.StrictMode>
+      <App />
+    </React.StrictMode>,
   );
+  try {
+    await boot();
+  } catch (error) {
+    root.render(<Unsupported message={`Не удалось открыть хранилище: ${errorText(error)}. Файл не изменён.`} />);
+  }
 }
 
-ReactDOM.createRoot(document.getElementById("root")!).render(
-  <React.StrictMode>
-    {isPackagedSurface() ? <App /> : <BrowserDisabled />}
-  </React.StrictMode>,
-);
+void start();

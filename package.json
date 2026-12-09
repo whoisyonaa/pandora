@@ -1,55 +1,72 @@
 {
   "name": "pandora",
-  "version": "0.2.0",
-  "description": "Зашифрованный менеджер паролей Pandora для Windows и Android",
+  "productName": "Pandora",
+  "version": "1.0.0",
+  "description": "Pandora — локальный зашифрованный менеджер паролей для Windows и Android",
   "author": "whoisyonaa",
+  "license": "UNLICENSED",
   "private": true,
   "type": "module",
   "main": "electron/main.cjs",
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
-    "build": "tsc && vite build",
+    "dev": "vite",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "build": "npm run typecheck && vite build",
     "electron:dev": "npm run build && electron .",
-    "dist:win": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows.ps1",
+    "dist:win": "npm run build && electron-builder --win nsis portable",
     "cap:sync": "npm run build && cap sync android",
-    "apk:debug": "set \"JAVA_HOME=C:\\Program Files\\Microsoft\\jdk-21.0.11.10-hotspot\" && set \"ANDROID_HOME=%LOCALAPPDATA%\\Android\\Sdk\" && set \"ANDROID_SDK_ROOT=%LOCALAPPDATA%\\Android\\Sdk\" && npm run build && cap sync android && cd android && gradlew.bat assembleDebug",
-    "apk:release": "set \"JAVA_HOME=C:\\Program Files\\Microsoft\\jdk-21.0.11.10-hotspot\" && set \"ANDROID_HOME=%LOCALAPPDATA%\\Android\\Sdk\" && set \"ANDROID_SDK_ROOT=%LOCALAPPDATA%\\Android\\Sdk\" && npm run build && cap sync android && cd android && gradlew.bat assembleRelease",
-    "test": "vitest run"
+    "apk:release": "npm run cap:sync && cd android && ./gradlew assembleRelease",
+    "apk:release:win": "npm run cap:sync && cd android && gradlew.bat assembleRelease",
+    "test:electron": "node scripts/test-electron-main.cjs",
+    "check": "tsc --noEmit && vitest run && node scripts/test-electron-main.cjs"
   },
   "dependencies": {
-    "@aparajita/capacitor-biometric-auth": "^9.1.2",
+    "@capacitor/app": "^7.0.1",
+    "@capacitor/core": "^7.4.4",
+    "@capacitor/filesystem": "^7.1.4",
     "@capacitor/share": "^7.0.4",
+    "hash-wasm": "^4.12.0",
     "lucide-react": "^0.468.0",
-    "react": "^18.3.1",
-    "react-dom": "^18.3.1"
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "zod": "^3.24.1",
+    "zustand": "^5.0.3"
   },
   "devDependencies": {
     "@capacitor/android": "^7.4.4",
     "@capacitor/cli": "^7.4.4",
-    "@capacitor/core": "^7.4.4",
     "@testing-library/jest-dom": "^6.6.3",
     "@testing-library/react": "^16.1.0",
-    "@types/react": "^18.3.12",
-    "@types/react-dom": "^18.3.1",
-    "@vitejs/plugin-react": "^6.0.3",
-    "electron": "^43.1.0",
-    "electron-builder": "^26.15.3",
+    "@types/node": "^22.10.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "electron": "^45.5.0",
+    "electron-builder": "^26.0.12",
     "jsdom": "^25.0.1",
     "typescript": "^5.7.2",
-    "vite": "^8.1.4",
-    "vitest": "^4.1.10"
+    "vite": "^6.0.7",
+    "vitest": "^3.0.0"
   },
   "build": {
     "appId": "com.pandora.passwords",
     "productName": "Pandora",
+    "copyright": "© whoisyonaa",
     "directories": {
-      "output": "release"
+      "output": "release",
+      "buildResources": "build"
     },
     "icon": "build/icon.ico",
+    "asar": true,
     "files": [
       "dist/**/*",
-      "build/icon.ico",
       "electron/**/*",
-      "package.json"
+      "package.json",
+      "!**/*.map"
     ],
     "extraResources": [
       {
@@ -57,11 +74,20 @@
         "to": "icon.ico"
       }
     ],
+    "electronFuses": {
+      "runAsNode": false,
+      "enableCookieEncryption": true,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false,
+      "enableEmbeddedAsarIntegrityValidation": true,
+      "onlyLoadAppFromAsar": true
+    },
     "win": {
       "target": [
         "nsis",
         "portable"
-      ]
+      ],
+      "artifactName": "Pandora-${version}.${ext}"
     },
     "nsis": {
       "guid": "d83c978e-aaa7-5e77-b240-ff46883c2521",
