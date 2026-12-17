@@ -62,12 +62,35 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          sdkmanager --install "emulator" "system-images;android-35;google_apis;x86_64"
-          echo no | avdmanager create avd -n pandora_verify -k "system-images;android-35;google_apis;x86_64"
-          "$ANDROID_HOME/emulator/emulator" -avd pandora_verify -no-window -no-audio -no-snapshot -gpu swiftshader_indirect -no-boot-anim &
+          export ANDROID_USER_HOME="$RUNNER_TEMP/pandora-android"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_EMULATOR_HOME/avd"
+          export ANDROID_SERIAL=emulator-5554
+          mkdir -p "$ANDROID_AVD_HOME"
+          image="system-images;android-35;google_apis;x86_64"
+          sdkmanager --install "emulator" "$image"
+          avdmanager create avd -n pandora_verify -k "$image" -p "$ANDROID_AVD_HOME/pandora_verify.avd" <<< no
+          emulator="$ANDROID_HOME/emulator/emulator"
+          avds=$("$emulator" -list-avds)
+          if ! grep -Fxq pandora_verify <<< "$avds"; then
+            echo "::error::The test AVD was not found in the runner's isolated Android directory."
+            exit 1
+          fi
+          "$emulator" -avd pandora_verify -port 5554 -no-window -no-audio -no-snapshot -gpu software -no-boot-anim &
           pid=$!
-          trap 'kill "$pid" || true' EXIT
-          timeout 360 bash -c 'adb wait-for-device; until adb shell getprop sys.boot_completed | grep -q 1; do sleep 3; done'
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          if ! timeout 360 bash -c '
+            while kill -0 "$1" 2>/dev/null; do
+              if [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r" || true)" == 1 ]]; then
+                exit 0
+              fi
+              sleep 3
+            done
+            exit 1
+          ' _ "$pid"; then
+            echo "::error::The isolated Android emulator exited or did not finish booting."
+            exit 1
+          fi
           cd android
           ./gradlew -Pandroid.testInstrumentationRunnerArguments.pandoraIsolated=true \
             -Pandroid.testInstrumentationRunnerArguments.class=com.pandora.passwords.IdentityTest connectedDebugAndroidTest
