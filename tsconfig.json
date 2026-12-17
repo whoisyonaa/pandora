@@ -15,5 +15,5 @@
     "skipLibCheck": true,
     "types": ["vite/client", "vitest/globals"]
   },
-  "include": ["src"]
+  "include": ["src/main.tsx", "src/vite-env.d.ts", "src/app", "src/core", "src/platform", "src/ui", "src/test", "scripts/e2e/*.ts", "vite.config.ts", "vite.live.config.ts"]
 }

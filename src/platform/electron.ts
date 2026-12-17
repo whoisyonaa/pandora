@@ -1,14 +1,15 @@
+import { writeToChosenFile, type Destination } from "./export";
 import type { Platform } from "./types";
 
-type Bridge = {
+type Bridge = Destination & {
   version: string;
-  vault: { read(): Promise<string | null>; write(text: string): Promise<void>; backups(): Promise<{ name: string; at: string }[]>; readBackup(name: string): Promise<string> };
-  legacy: { read(): Promise<string | null>; clear(): Promise<void> };
+  vault: Platform["vaultFile"];
+  legacy: Platform["legacy"];
   unlock: Platform["unlock"];
   http: Platform["http"];
+  fetchIcon(host: string): Promise<string | null>;
   copySecret(text: string, seconds: number): Promise<void>;
   setScreenProtection(enabled: boolean): Promise<void>;
-  saveExport(fileName: string, text: string): Promise<"saved" | "cancelled">;
   openExternal(url: string): Promise<void>;
   onSystemLock(cb: () => void): () => void;
   setTitleBarTheme?(theme: "dark" | "light"): void;
@@ -28,10 +29,11 @@ export function electronPlatform(bridge: Bridge): Platform {
     vaultFile: bridge.vault,
     legacy: bridge.legacy,
     unlock: bridge.unlock,
+    fetchIcon: (host) => bridge.fetchIcon(host),
     http: (r) => bridge.http(r),
     copySecret: (t, s) => bridge.copySecret(t, s),
     setScreenProtection: (e) => bridge.setScreenProtection(e),
-    saveExport: (name, text) => bridge.saveExport(name, text),
+    saveExport: (name, _mime, prepare) => writeToChosenFile(bridge, name, prepare),
     openExternal: (url) => void bridge.openExternal(url),
     onSystemLock: (cb) => bridge.onSystemLock(cb),
     onAppState: () => () => undefined,

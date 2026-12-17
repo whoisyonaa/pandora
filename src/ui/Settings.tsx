@@ -1,25 +1,30 @@
-import { Cloud, Download, FileUp, KeyRound, Lock, LogOut, Palette, RefreshCw, Shield, Trash2, Upload } from "lucide-react";
-import { useRef, useState, type ReactNode } from "react";
+import { Cloud, Download, FileUp, KeyRound, Lock, LogOut, Palette, RefreshCw, Shield, Trash2 } from "lucide-react";
+import { useState, type ReactNode } from "react";
 import {
   changeMasterPassword,
-  detectImport,
+  changeScreenProtection,
+  connectionWarning,
   errorText,
   exportEncrypted,
   exportPlainCsv,
-  importText,
+  saveSyncConfig,
   lock,
-  nextFrame,
+  nextAuthFrame,
   removeLegacyCopy,
   removeQuickUnlock,
   setBiometric,
   syncNow,
+  testSyncConnection,
   toast,
   updateLocal,
   useStore,
 } from "../app/store";
-import { validateWebDav } from "../app/webdav";
+import { validateWebDav, LOCAL_PATH, isLocal } from "../app/webdav";
+import { TransferButton } from "./Transfer";
 import { estimateStrength } from "../core/strength";
 import type { WebDavConfig } from "../core/types";
+import { AutofillSettings } from "./Autofill";
+import { availableAutofill } from "../platform/autofill";
 import { platform } from "../platform";
 import { PinSetupSheet } from "./auth/QuickUnlock";
 import { ask } from "./dialogs";
@@ -40,22 +45,24 @@ function Section({ icon, title, children }: { icon: ReactNode; title: string; ch
   );
 }
 
-function Line({ title, desc, children }: { title: string; desc?: ReactNode; children?: ReactNode }) {
+function Line({ title, desc, children, stretch }: { title: string; desc?: ReactNode; children?: ReactNode; stretch?: boolean }) {
   return (
     <div className="settings-line">
       <div className="settings-line-text">
         <span className="settings-line-title">{title}</span>
         {desc && <span className="settings-line-desc">{desc}</span>}
       </div>
-      {children && <div className="settings-line-control">{children}</div>}
+      {children && <div className="settings-line-control" data-stretch={stretch}>{children}</div>}
     </div>
   );
 }
 
 export function Settings() {
+  const autofill = availableAutofill();
   return (
     <div className="settings">
       <SecuritySection />
+      {autofill && <Section icon={<KeyRound size={16} />} title="Автозаполнение"><AutofillSettings native={autofill} /></Section>}
       <SyncSection />
       <DataSection />
       <AppearanceSection />
@@ -70,11 +77,27 @@ function SecuritySection() {
   const [pinOpen, setPinOpen] = useState(false);
   const [pwOpen, setPwOpen] = useState(false);
   const p = platform();
-  const setSec = (patch: Partial<typeof security>) => updateLocal((l) => ({ ...l, security: { ...l.security, ...patch } }));
+  const [screenBusy, setScreenBusy] = useState(false);
+  const [quickBusy, setQuickBusy] = useState(false);
+  async function updateQuick(action: () => Promise<void>, success?: string) {
+    if (quickBusy) return;
+    const wrap = useStore.getState().session?.wrap;
+    setQuickBusy(true);
+    try {
+      await action();
+      if (success && useStore.getState().session?.wrap === wrap) toast(success);
+    } catch (error) {
+      if (useStore.getState().session?.wrap === wrap) toast(errorText(error), "error");
+    } finally { setQuickBusy(false); }
+  }
+  const setSec = (patch: Partial<typeof security>) => {
+    try { updateLocal((l) => ({ ...l, security: { ...l.security, ...patch } })); }
+    catch (error) { toast(errorText(error), "error"); }
+  };
 
   return (
     <Section icon={<Shield size={16} />} title="Безопасность">
-      <Line title="Блокировать после бездействия">
+      <Line stretch title="Блокировать после бездействия">
         <Segmented
           label="Автоблокировка"
           value={String(security.autoLockMinutes)}
@@ -85,7 +108,7 @@ function SecuritySection() {
       {p.kind === "android" && (
         <Switch label="Блокировать в фоне" description="Если приложение свёрнуто дольше 15 секунд" checked={security.lockOnBackground} onChange={(v) => setSec({ lockOnBackground: v })} />
       )}
-      <Line title="Очищать буфер обмена" desc="После копирования пароля">
+      <Line stretch title="Очищать буфер обмена" desc={p.kind === "android" ? "Только свою копию. В фоне Android может отложить очистку" : "Если текст и формат не изменились"}>
         <Segmented
           label="Очистка буфера"
           value={String(security.clipboardClearSeconds)}
@@ -98,26 +121,28 @@ function SecuritySection() {
           ]}
         />
       </Line>
-      <Switch
+      {p.kind !== "web" && <Switch
         label="Скрывать от снимков экрана"
-        description={p.kind === "android" ? "И в списке недавних приложений" : "Окно не попадёт в скриншоты и записи экрана"}
-        checked={security.screenProtection}
-        onChange={(v) => {
-          setSec({ screenProtection: v });
-          void p.setScreenProtection(v);
+        description={p.kind === "android" ? "В том числе в списке недавних приложений" : "Запрашивать защиту окна у Windows. Она зависит от способа захвата"}
+        checked={security.screenProtection} disabled={screenBusy}
+        onChange={async (value) => {
+          setScreenBusy(true);
+          try { await changeScreenProtection(value); }
+          catch (error) { toast(errorText(error), "error"); }
+          finally { setScreenBusy(false); }
         }}
-      />
+      />}
       {p.kind !== "web" && (
         <Line title="Вход по PIN" desc={unlock?.pin ? "Включён на этом устройстве" : "Мастер-пароль нужен при каждом входе"}>
           {unlock?.pin ? (
             <div className="btn-row">
-              <Button onClick={() => setPinOpen(true)}>Сменить</Button>
-              <Button tone="ghost" onClick={() => void removeQuickUnlock().then(() => toast("Вход по PIN отключён"))}>
+              <Button disabled={quickBusy} onClick={() => setPinOpen(true)}>Сменить</Button>
+              <Button tone="ghost" disabled={quickBusy} onClick={() => void updateQuick(removeQuickUnlock, "Вход по PIN отключён")}>
                 Отключить
               </Button>
             </div>
           ) : (
-            <Button onClick={() => setPinOpen(true)}>Включить</Button>
+            <Button disabled={quickBusy} onClick={() => setPinOpen(true)}>Включить</Button>
           )}
         </Line>
       )}
@@ -125,9 +150,11 @@ function SecuritySection() {
         <Switch
           label="Отпечаток или лицо"
           checked={Boolean(unlock?.biometric)}
-          onChange={(v) => void setBiometric(v).catch((e) => toast(errorText(e), "error"))}
+          disabled={quickBusy} onChange={(v) => void updateQuick(() => setBiometric(v))}
         />
       )}
+      {p.fetchIcon && <Switch label="Иконки сайтов" description="После ввода нового адреса запрашивать /favicon.ico у самого сайта по HTTPS. Сайт увидит ваш IP и домен, но не путь, логин или пароль."
+        checked={!!security.autoIcons} onChange={(autoIcons) => setSec({ autoIcons })} />}
       <Line title="Мастер-пароль">
         <Button icon={<KeyRound size={15} />} onClick={() => setPwOpen(true)}>
           Сменить
@@ -138,8 +165,8 @@ function SecuritySection() {
           Заблокировать
         </Button>
       </Line>
-      <PinSetupSheet open={pinOpen} onClose={() => setPinOpen(false)} />
-      <ChangePasswordSheet open={pwOpen} onClose={() => setPwOpen(false)} />
+      {pinOpen && <PinSetupSheet open onClose={() => setPinOpen(false)} />}
+      {pwOpen && <ChangePasswordSheet open onClose={() => setPwOpen(false)} />}
     </Section>
   );
 }
@@ -151,13 +178,19 @@ function ChangePasswordSheet({ open, onClose }: { open: boolean; onClose: () => 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const submit = async () => {
+    if (busy) return;
     if (next.length < 10 || estimateStrength(next).score < 2) return setError("Новый пароль слишком простой");
     if (next !== again) return setError("Пароли не совпадают");
     setBusy(true);
     setError(null);
-    await nextFrame();
+    const session = useStore.getState().session;
+    if (!session) return;
+    const { key, wrap } = session;
     try {
+      await nextAuthFrame();
+      if (useStore.getState().session?.wrap !== wrap) throw new Error("Сеанс изменился. Повторите действие");
       await changeMasterPassword(cur, next);
+      if (useStore.getState().session?.key !== key) return;
       toast("Мастер-пароль изменён");
       setCur("");
       setNext("");
@@ -169,7 +202,7 @@ function ChangePasswordSheet({ open, onClose }: { open: boolean; onClose: () => 
     setBusy(false);
   };
   return (
-    <Sheet open={open} onClose={onClose} title="Сменить мастер-пароль" size="small">
+    <Sheet open={open} busy={busy} onClose={onClose} title="Сменить мастер-пароль" size="small">
       <form
         className="dialog-form"
         onSubmit={(e) => {
@@ -177,13 +210,13 @@ function ChangePasswordSheet({ open, onClose }: { open: boolean; onClose: () => 
           void submit();
         }}
       >
-        <SecretField label="Текущий пароль" autoComplete="current-password" value={cur} onChange={(e) => setCur(e.target.value)} autoFocus />
-        <SecretField label="Новый пароль" autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} />
+        <SecretField label="Текущий пароль" disabled={busy} autoComplete="current-password" value={cur} onChange={(e) => setCur(e.target.value)} autoFocus />
+        <SecretField label="Новый пароль" disabled={busy} autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} />
         <StrengthMeter password={next} />
-        <SecretField label="Новый пароль ещё раз" autoComplete="new-password" value={again} onChange={(e) => setAgain(e.target.value)} error={error} />
-        <p className="dialog-body">PIN на этом устройстве продолжит работать. На других устройствах новый пароль начнёт действовать после синхронизации.</p>
+        <SecretField label="Новый пароль ещё раз" disabled={busy} autoComplete="new-password" value={again} onChange={(e) => setAgain(e.target.value)} error={error} />
+        <p className="dialog-body">Быстрый вход нужно будет настроить заново. На других устройствах новый пароль начнёт действовать после синхронизации.</p>
         <div className="dialog-actions">
-          <Button type="button" tone="ghost" onClick={onClose}>
+          <Button type="button" tone="ghost" disabled={busy} onClick={onClose}>
             Отмена
           </Button>
           <Button type="submit" tone="primary" busy={busy}>
@@ -196,191 +229,188 @@ function ChangePasswordSheet({ open, onClose }: { open: boolean; onClose: () => 
 }
 
 const EMPTY_DAV: WebDavConfig = {
-  url: "https://app.koofr.net/dav/Koofr",
-  username: "",
-  password: "",
-  remotePath: "pandora-vault.v2.pdv",
-  legacyRemotePath: null,
-  legacyMerged: true,
-  lastSyncAt: null,
-  lastEtag: null,
+  provider: "webdav", url: "", username: "", password: "", remotePath: "pandora-vault.v2.pdv",
+  legacyRemotePath: null, legacyMerged: true, lastSyncAt: null, lastEtag: null,
 };
 
 function SyncSection() {
-  const dav = useStore((s) => s.session!.local.webdav);
+  const hint = useStore((s) => s.session!.local.legacy.webdavHint);
+  const config = useStore((s) => s.session!.local.webdav);
   const sync = useStore((s) => s.sync);
-  const [form, setForm] = useState<WebDavConfig>(dav ?? EMPTY_DAV);
-  const [editing, setEditing] = useState(!dav);
-  const [error, setError] = useState<string | null>(null);
-
-  const save = () => {
+  const [form, setForm] = useState<WebDavConfig>(EMPTY_DAV);
+  const [editing, setEditing] = useState(!config);
+  const [error, setError] = useState("");
+  const [pending, setPending] = useState<"check" | "save" | null>(null);
+  const [checked, setChecked] = useState("");
+  const busy = pending !== null;
+  const clearMessages = () => { setError(""); setChecked(""); };
+  const local = isLocal(form);
+  const save = async (checkOnly = false) => {
+    if (busy) return;
+    clearMessages();
     const problem = validateWebDav(form);
     if (problem) return setError(problem);
-    const prev = useStore.getState().session!.local.webdav;
-    const sameTarget = prev && prev.url === form.url && prev.remotePath === form.remotePath;
-    updateLocal((l) => ({ ...l, webdav: { ...form, url: form.url.trim(), username: form.username.trim(), remotePath: form.remotePath.trim(), lastEtag: sameTarget ? prev.lastEtag : null } }));
-    setEditing(false);
-    setError(null);
-    void syncNow();
+    setPending(checkOnly ? "check" : "save");
+    try {
+      if (checkOnly) { setChecked(await testSyncConnection(form)); return; }
+      const risk = connectionWarning(config, form);
+      if (risk && await ask({
+        title:"Сменить подключение?",
+        body:(risk === "receipt"
+          ? "Прежний сервер мог сохранить данные. После смены Pandora не сможет проверить результат прошлой отправки."
+          : "Есть локальные изменения. Они останутся на этом устройстве, но могут отсутствовать на прежнем сервере.") +
+          " Новая синхронизация затронет всё хранилище.",
+        confirm:"Сменить и синхронизировать",
+      }) === null) return;
+      await saveSyncConfig(form, config);
+      setEditing(false);
+      setForm(EMPTY_DAV);
+    } catch (e) { setError(errorText(e)); }
+    finally { setPending(null); }
   };
-
-  const askPassword = async () => {
+  const enterPassword = async () => {
     await ask({
-      title: sync.needsPassword === "legacy" ? "Файл прошлой версии" : "Другое хранилище",
-      body:
-        sync.needsPassword === "legacy"
-          ? "На сервере есть файл Pandora 0.x. Введите мастер-пароль от него, и записи из него добавятся в хранилище."
-          : "Файл на сервере создан на другом устройстве с отдельным хранилищем. Введите его мастер-пароль, чтобы объединить их. После этого PIN нужно будет задать заново.",
-      confirm: "Объединить",
-      input: { label: "Мастер-пароль от файла на сервере", secret: true },
-      run: async (pw) => {
-        await syncNow({ password: pw });
-        const st = useStore.getState().sync;
-        if (st.status === "error") throw new Error(st.message ?? "Не получилось");
+      title: sync.needsPassword === "legacy" ? "Старая копия WebDAV" : "Мастер-пароль на сервере",
+      body: sync.needsPassword === "changed"
+        ? "Не удалось однозначно определить, какой пароль новее. Подтверждение сделает мастер-пароль серверной копии основным здесь. Быстрый вход потребуется настроить заново."
+        : sync.needsPassword === "legacy" ? "Данные из файла 0.x будут объединены. Исходный файл останется без изменений."
+        : "После объединения устройства будут использовать этот пароль. Быстрый вход потребуется настроить заново. Рекомендуется заранее сохранить копии.",
+      input: { label: "Мастер-пароль копии", secret: true },
+      confirm: "Подтвердить",
+      run: async (password) => {
+        if (!password) throw new Error("Укажите пароль");
+        const current = useStore.getState();
+        if (current.sync.status === "running") throw new Error("Дождитесь завершения синхронизации");
+        if (current.session?.local.webdav !== config ||
+          (current.sync.needsPassword && current.sync.needsPassword !== sync.needsPassword)) {
+          throw new Error("Запрос изменился. Закройте окно и проверьте состояние синхронизации");
+        }
+        await syncNow({ password });
+        const state = useStore.getState();
+        if (state.session?.local.webdav !== config && state.session?.local.webdav?.pendingPublish &&
+            state.sync.status === "error" && !state.sync.needsPassword) return;
+        if (state.sync.status !== "ok" && !state.conflicts) throw new Error(state.sync.message ?? "Не удалось завершить синхронизацию. Повторите попытку");
       },
     });
   };
-
-  return (
-    <Section icon={<Cloud size={16} />} title="Синхронизация">
-      {editing ? (
-        <form
-          className="settings-form"
-          onSubmit={(e) => {
-            e.preventDefault();
-            save();
-          }}
-        >
-          <p className="settings-note">Хранилище шифруется на устройстве до отправки. Сервер видит только зашифрованный файл. Подойдёт любой WebDAV, например Koofr или Nextcloud.</p>
-          <TextField label="Адрес WebDAV" type="url" autoCapitalize="off" value={form.url} onChange={(e) => setForm({ ...form, url: e.target.value })} />
-          <TextField label="Логин" autoCapitalize="off" autoComplete="off" value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} />
-          <SecretField label="Пароль приложения" autoComplete="off" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} hint="В Koofr: Настройки → Пароли приложений" />
-          <TextField label="Файл на сервере" autoCapitalize="off" value={form.remotePath} onChange={(e) => setForm({ ...form, remotePath: e.target.value })} error={error} />
-          <div className="btn-row">
-            {dav && (
-              <Button type="button" tone="ghost" onClick={() => (setForm(dav), setEditing(false))}>
-                Отмена
-              </Button>
-            )}
-            <Button type="submit" tone="primary">
-              Сохранить и синхронизировать
-            </Button>
-          </div>
-        </form>
-      ) : (
-        <>
-          <Line
-            title={dav!.username}
-            desc={
-              sync.status === "running"
-                ? "Синхронизация…"
-                : sync.status === "error"
-                  ? sync.message
-                  : `Последняя синхронизация: ${ago(dav!.lastSyncAt)}`
-            }
-          >
-            <Button icon={<RefreshCw size={15} className={sync.status === "running" ? "spin" : undefined} />} disabled={sync.status === "running"} onClick={() => void syncNow()}>
-              Синхронизировать
-            </Button>
-          </Line>
-          {sync.needsPassword && (
-            <Line title="Нужно действие" desc={sync.message}>
-              <Button tone="primary" onClick={() => void askPassword()}>
-                Ввести пароль
-              </Button>
-            </Line>
-          )}
-          <Line title="Файл" desc={`${dav!.url.replace(/^https:\/\//, "")} / ${dav!.remotePath}`}>
-            <div className="btn-row">
-              <Button onClick={() => setEditing(true)}>Изменить</Button>
-              <Button
-                tone="ghost"
-                icon={<LogOut size={15} />}
-                onClick={async () => {
-                  const ok = await ask({ title: "Отключить синхронизацию?", body: "Файл на сервере останется. Данные на этом устройстве не изменятся.", confirm: "Отключить" });
-                  if (ok === null) return;
-                  updateLocal((l) => ({ ...l, webdav: null }));
-                  useStore.setState({ sync: { status: "off", message: null, needsPassword: null } });
-                  setForm(EMPTY_DAV);
-                  setEditing(true);
-                }}
-              >
-                Отключить
-              </Button>
-            </div>
-          </Line>
-        </>
-      )}
-    </Section>
-  );
+  const disconnect = async () => {
+    const ok = await ask({
+      title: "Отключить синхронизацию?",
+      body: "На сервере останется зашифрованный файл. Настройки подключения на этом устройстве будут удалены." +
+        (config?.pendingPublish ? " После отключения Pandora не сможет проверить результат прошлой отправки." :
+          config?.pendingChanges ? " Неподтверждённые изменения останутся на этом устройстве." : ""),
+      confirm: "Отключить", run: () => saveSyncConfig(null, config),
+    });
+    if (ok !== null) { setForm(EMPTY_DAV); setEditing(true); clearMessages(); }
+  };
+  return <Section icon={<Cloud size={16} />} title="Синхронизация">
+    {!editing && config && sync.status !== "running" && (config.pendingPublish || config.pendingChanges || sync.retry) &&
+      <p className="sync-check is-pending" role="status">
+        {config.pendingPublish ? <>
+          <strong>Отправка без подтверждения.</strong> Сервер мог сохранить изменения. Синхронизируйте ещё раз:
+          Pandora сверит копии до отправки новых данных.
+        </> : config.pendingChanges && <>
+          <strong>Есть локальные изменения.</strong>
+          {!sync.retry && " До подтверждения синхронизации они остаются на этом устройстве."}
+        </>}
+        {sync.retry && <> Повтор в <time dateTime={new Date(sync.retry.at).toISOString()}>
+          {new Date(sync.retry.at).toLocaleTimeString("ru-RU")}</time>
+          {sync.retry.kind === "network" ? " или при восстановлении связи" : ""}, пока хранилище открыто.</>}
+      </p>}
+    {editing || !config ? <form className="settings-sync dialog-form" aria-busy={busy} inert={busy} onChangeCapture={clearMessages} onSubmit={(e) => { e.preventDefault(); void save(); }}>
+      <Segmented label="Сервис синхронизации" value={local ? "local" : "webdav"}
+        options={[{ label: "WebDAV", value: "webdav" }, { label: "Локальный сервер", value: "local" }]}
+        onChange={(provider) => {
+          if (form.provider === provider) return;
+          setForm({ ...EMPTY_DAV, provider, remotePath: provider === "local" ? LOCAL_PATH : EMPTY_DAV.remotePath });
+          clearMessages();
+        }} />
+      {!local && !config && hint && <div className="dav-hint" role="note">
+        <strong>WebDAV из Pandora 0.x отключён</strong>
+        <span>Сервер: <bdi dir="ltr">{hint.origin}</bdi></span>
+        <span>Файл: <bdi dir="auto">{hint.legacyRemotePath}</bdi></span>
+        <p>Адрес папки и данные входа введите заново. До подключения запросов не будет.</p>
+        <Button type="button" tone="ghost" disabled={busy} onClick={() => {
+          setForm((v) => ({ ...v, remotePath: hint.remotePath, legacyRemotePath: hint.legacyRemotePath, legacyMerged: false }));
+          clearMessages();
+        }}>Подставить имена файлов</Button>
+      </div>}
+      <p className="dialog-body">{local
+        ? "Укажите любой совместимый сервер Pandora. На сервер уйдёт только зашифрованный снимок. Для каждого устройства выпустите отдельный токен."
+        : "Укажите HTTPS-адрес папки WebDAV. Для безопасной записи сервер должен поддерживать сильный ETag и условное обновление."}</p>
+      <TextField label={local ? "Адрес сервера" : "Адрес WebDAV"} type="text" inputMode="url" autoComplete="off" autoCapitalize="off" spellCheck={false}
+        placeholder={local ? "vault.example.net:9443" : "https://…/dav/folder"}
+        hint={local ? "IP-адрес или домен с портом. Требуется доверенный HTTPS-сертификат." : undefined}
+        value={form.url} onChange={(e) => {
+          const url = e.target.value;
+          const clear = form.url && form.url !== url && !!form.password;
+          if (clear) setChecked(local ? "Адрес изменился. Укажите токен для нового сервера" : "Адрес изменился. Введите пароль приложения заново");
+          setForm({ ...form, url, password: clear ? "" : form.password });
+        }} />
+      {!local && <TextField label="Логин" autoCapitalize="off" autoComplete="off" value={form.username} onChange={(e) => {
+        const username = e.target.value;
+        const clear = form.username && form.username.trim() !== username.trim() && !!form.password;
+        if (clear) setChecked("Логин изменился. Введите пароль приложения заново");
+        setForm({ ...form, username, password:clear ? "" : form.password });
+      }} />}
+      <SecretField label={local ? "Токен устройства" : "Пароль приложения"} autoComplete="off" value={form.password}
+        onChange={(e) => setForm({ ...form, password: e.target.value })} />
+      {!local && <>
+        <TextField label="Файл на сервере" autoCapitalize="off" value={form.remotePath} onChange={(e) => setForm({ ...form, remotePath: e.target.value })} />
+        <Switch label="Импортировать файл Pandora 0.x" description="Один раз в новый файл. Сначала закройте Pandora 0.x на всех устройствах. Старый файл останется на сервере."
+          checked={!!form.legacyRemotePath && !form.legacyMerged}
+          onChange={(on) => { clearMessages(); setForm({ ...form, legacyRemotePath: on ? "pandora-vault.pandora" : null, legacyMerged: !on }); }} />
+        {form.legacyRemotePath !== null && !form.legacyMerged && <TextField label="Старый файл" value={form.legacyRemotePath}
+          onChange={(e) => setForm({ ...form, legacyRemotePath: e.target.value })} />}
+      </>}
+      {checked && <p className="sync-check" role="status">{checked}</p>}
+      {error && <p role="alert" className="field-error">{error}</p>}
+      <div className="btn-row">
+        {config && <Button type="button" tone="ghost" disabled={busy} onClick={() => { setEditing(false); setForm(EMPTY_DAV); clearMessages(); }}>Отмена</Button>}
+        <Button type="button" disabled={busy} busy={pending === "check"} onClick={() => void save(true)}>Проверить связь</Button>
+        <Button type="submit" tone="primary" disabled={busy} busy={pending === "save"}>Подключить и синхронизировать</Button>
+      </div>
+    </form> : <>
+      <Line title={isLocal(config) ? "Локальный сервер" : "WebDAV"} desc={config.url.replace(/^https:\/\//i, "")}>
+        <div className="btn-row">
+          <Button onClick={() => {
+            const { provider, url, username, password, remotePath, legacyRemotePath, legacyMerged } = config;
+            setForm({ ...EMPTY_DAV, provider, url, username, password, remotePath, legacyRemotePath, legacyMerged });
+            setEditing(true); clearMessages();
+          }}>Изменить</Button>
+          <Button tone="ghost" icon={<LogOut size={15} />} onClick={() => void disconnect()}>Отключить</Button>
+        </div>
+      </Line>
+      <Line title={sync.status === "running" ? "Синхронизация…" : sync.status === "error" ? "Нужно внимание" : "Последняя синхронизация: " + ago(sync.checkedAt ?? config.lastSyncAt)}
+        desc={sync.message ?? (isLocal(config) ? (config.lastRevision ? "Ревизия " + config.lastRevision : "Подключение к серверу") : config.remotePath)}>
+        {sync.needsPassword ? <Button tone="primary" onClick={() => void enterPassword()}>Ввести пароль</Button> :
+          <Button icon={<RefreshCw size={15} className={sync.status === "running" ? "spin" : undefined} />}
+            disabled={sync.status === "running"} onClick={() => void syncNow()}>Синхронизировать</Button>}
+      </Line>
+    </>}
+  </Section>;
 }
 
 function DataSection() {
   const hasLegacy = useStore((s) => s.hasLegacy);
   const legacyInfo = useStore((s) => s.session!.local.legacy);
-  const fileRef = useRef<HTMLInputElement>(null);
-
-  const onFile = async (file: File) => {
-    if (file.size > 50 * 1024 * 1024) return toast("Файл слишком большой", "error");
-    const text = await file.text();
-    const kind = detectImport(text);
-    if (kind === "unknown") return toast("Формат файла не распознан", "error");
-    if (kind === "csv") {
-      const ok = await ask({ title: "Импорт CSV", body: `Добавить записи из «${file.name}»? Точные дубликаты будут пропущены. После импорта удалите CSV: в нём пароли открытым текстом.`, confirm: "Импортировать" });
-      if (ok === null) return;
-      try {
-        toast(await importText(text));
-      } catch (e) {
-        toast(errorText(e), "error");
-      }
-      return;
-    }
-    // Encrypted files: try without a password first (own backups), then ask.
-    try {
-      toast(await importText(text));
-      return;
-    } catch {
-      /* needs password */
-    }
-    await ask({
-      title: kind === "legacy" ? "Файл Pandora 0.x" : "Резервная копия",
-      body: "Введите мастер-пароль, которым зашифрован файл.",
-      confirm: "Импортировать",
-      input: { label: "Мастер-пароль", secret: true },
-      run: async (pw) => toast(await importText(text, pw)),
-    });
-  };
-
   return (
     <Section icon={<FileUp size={16} />} title="Импорт и экспорт">
-      <Line title="Импорт" desc="CSV из Google, Chrome, Bitwarden, KeePassXC, Firefox; файлы Pandora .pandora и .pdv">
-        <Button icon={<Upload size={15} />} onClick={() => fileRef.current?.click()}>
-          Выбрать файл
-        </Button>
-        <input
-          ref={fileRef}
-          type="file"
-          accept=".csv,.pandora,.pdv,.json,text/csv,application/json"
-          hidden
-          onChange={(e) => {
-            const f = e.target.files?.[0];
-            e.target.value = "";
-            if (f) void onFile(f);
-          }}
-        />
+      <Line title="Проверить и импортировать" desc="Выбор строк CSV, отдельных записей из Pandora 0.x и .pdv или локальных резервных копий">
+        <TransferButton />
       </Line>
       <Line title="Зашифрованная копия" desc="Файл .pdv, открывается мастер-паролем">
         <Button icon={<Download size={15} />} onClick={() => void exportEncrypted().catch((e) => toast(errorText(e), "error"))}>
           Сохранить
         </Button>
       </Line>
-      <Line title="Экспорт в CSV" desc="Без шифрования. Нужен, чтобы перейти в другой менеджер паролей">
+      <Line title="Экспорт в CSV" desc="Файл для таблиц. Значения, похожие на формулы, получают апостроф. Коды, история и настройки не экспортируются. Для точной копии нужен .pdv">
         <Button
           tone="ghost"
           onClick={() =>
             void ask({
               title: "Экспорт без шифрования",
-              body: "Любой, у кого окажется этот файл, увидит все пароли. Подтвердите мастер-паролем.",
+              body: "В CSV пароли видны всем, кто откроет файл. Защита от формул может изменить начало значений. Для точной копии используйте .pdv. Подтвердите мастер-паролем.",
               confirm: "Экспортировать",
               danger: true,
               input: { label: "Мастер-пароль", secret: true },
@@ -394,20 +424,18 @@ function DataSection() {
       {hasLegacy && (
         <Line
           title="Копия из Pandora 0.x"
-          desc={legacyInfo.migratedAt ? `Перенесена ${ago(legacyInfo.migratedAt)}. Удалите старую копию, когда убедитесь, что всё на месте` : "Старое хранилище ещё лежит на устройстве"}
+          desc={legacyInfo.migratedAt && legacyInfo.sourceDigest
+            ? `Перенесена ${ago(legacyInfo.migratedAt)}. Перед удалением проверьте записи и сохраните отдельную копию .pdv`
+            : "Местная копия сохранена. Pandora не может подтвердить перенос именно этой версии, поэтому удаление недоступно."}
         >
-          <Button
-            tone="ghost"
-            icon={<Trash2 size={15} />}
-            onClick={async () => {
-              const ok = await ask({ title: "Удалить старую копию?", body: "Будут удалены данные Pandora 0.x на этом устройстве. Новое хранилище не затронется.", confirm: "Удалить", danger: true });
-              if (ok === null) return;
-              await removeLegacyCopy();
-              toast("Старая копия удалена");
-            }}
-          >
-            Удалить
-          </Button>
+          {legacyInfo.sourceDigest && <Button tone="ghost" icon={<Trash2 size={15} />}
+            onClick={() => void ask({
+              title: "Удалить старую копию?",
+              body: "Будет удалена только перенесённая копия Pandora 0.x на этом устройстве. Новое хранилище не затронется. Подтвердите действующим мастер-паролем.",
+              confirm: "Удалить", danger: true,
+              input: { label: "Мастер-пароль", secret: true },
+              run: async (password) => { await removeLegacyCopy(password); toast("Старая копия удалена"); },
+            })}>Удалить</Button>}
         </Line>
       )}
     </Section>
@@ -426,7 +454,7 @@ function AppearanceSection() {
   const prefs = usePrefs();
   return (
     <Section icon={<Palette size={16} />} title="Оформление">
-      <Line title="Тема">
+      <Line stretch title="Тема">
         <Segmented
           label="Тема"
           value={prefs.theme}
@@ -454,7 +482,7 @@ function AboutSection() {
   const p = platform();
   return (
     <Section icon={<Shield size={16} />} title="О приложении">
-      <Line title={`Pandora ${p.version}`} desc="Шифрование: Argon2id (64 МиБ) и AES-256-GCM. Данные хранятся только на ваших устройствах и, если включено, в вашем WebDAV." />
+      <Line title={`Pandora ${p.version}`} desc="Шифрование: Argon2id (64 МиБ) и AES-256-GCM. Данные хранятся только на ваших устройствах и, если включено, в зашифрованной копии на выбранном сервере." />
     </Section>
   );
 }

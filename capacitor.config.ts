@@ -7,15 +7,19 @@ const config: CapacitorConfig = {
   appId: "com.pandora.passwords",
   appName: "Pandora",
   webDir: "dist",
+  loggingBehavior: "none",
   android: {
     backgroundColor: "#0b0b0c",
     allowMixedContent: false,
     captureInput: true,
     webContentsDebuggingEnabled: false,
+    // The active bundle uses ES2022, native inert dialogs and WebAssembly.
+    minWebViewVersion: 102,
   },
   server: {
     androidScheme: "https",
     hostname: "localhost",
+    errorPath: "compatibility.html",
     cleartext: false,
   },
   plugins: {

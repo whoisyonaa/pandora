@@ -1,16 +1,17 @@
-import { NO_ENTRIES, NO_FOLDERS } from "../shared";
+import { NO_FOLDERS } from "../shared";
 import { ChevronDown, ExternalLink, History, Pencil, Star } from "lucide-react";
-import { useState, type ReactNode } from "react";
-import { copySecret, mutate, startEdit, useStore } from "../../app/store";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { copySecret, startEdit, useStore } from "../../app/store";
 import { hostOf, openableUrl } from "../../core/icon";
 import type { Entry } from "../../core/types";
-import { folderPath, toggleFavorite } from "../../core/vault";
-import { deviceId, platform } from "../../platform";
+import { folderCaption } from "../../core/folders";
+import { platform } from "../../platform";
 import { ago, plural } from "../hooks";
 import { Button, CopyButton, EntryIcon, IconButton, PasswordText, StrengthMeter } from "../primitives";
-import { entryActions } from "./actions";
+import { CodeList } from "./BackupCodes";
+import { entryActions, favorite } from "./actions";
 
-function Row({ label, children, onCopy, copyLabel, trailing, tapToCopy }: { label: string; children: ReactNode; onCopy?: () => void; copyLabel?: string; trailing?: ReactNode; tapToCopy?: boolean }) {
+function Row({ label, children, onCopy, copyLabel, trailing, tapToCopy }: { label: string; children: ReactNode; onCopy?: () => Promise<boolean>; copyLabel?: string; trailing?: ReactNode; tapToCopy?: boolean }) {
   const content = (
     <>
       <span className="row-label">{label}</span>
@@ -34,14 +35,39 @@ function Row({ label, children, onCopy, copyLabel, trailing, tapToCopy }: { labe
   );
 }
 
-export function EntryView({ entry, mobile }: { entry: Entry; mobile?: boolean }) {
+type DetailProps = { entry: Entry; mobile?: boolean };
+type Reveal = { kind: "password" } | { kind: "history"; index: number } | { kind: "code"; id: string };
+
+export function EntryView(props: DetailProps) {
+  const { id, deviceId, rev, updatedAt } = props.entry;
+  // Remount before painting another version. A revealed credential must not
+  // survive a remote update (even a timestamp/revision tie on two devices).
+  return <EntryDetail key={JSON.stringify([id, deviceId, rev, updatedAt])} {...props} />;
+}
+
+function EntryDetail({ entry, mobile }: DetailProps) {
   const folders = useStore((s) => s.session?.doc.folders ?? NO_FOLDERS);
   const usage = useStore((s) => s.session?.doc.usage[entry.id]);
-  const [revealed, setRevealed] = useState(false);
+  // A restored or merged record can have equal version stamps but different fields.
+  // Bind the user's reveal to this immutable instance, without retaining a secret in state.
+  const version = useMemo(() => Symbol(), [entry]);
+  const [opened, setOpened] = useState<{ version: symbol; value: Reveal } | null>(null);
+  const reveal = opened?.version === version ? opened.value : null;
+  const setReveal = (value: Reveal | null) => setOpened(value ? { version, value } : null);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const revealed = reveal?.kind === "password";
+  const historyIndex = reveal?.kind === "history" ? reveal.index : null;
+  useEffect(() => {
+    if (!reveal && !historyOpen) return;
+    const hide = () => { setReveal(null); setHistoryOpen(false); };
+    const timer = setTimeout(hide, reveal?.kind === "code" ? 20_000 : 25_000);
+    document.addEventListener("visibilitychange", hide);
+    window.addEventListener("blur", hide);
+    return () => { clearTimeout(timer); document.removeEventListener("visibilitychange", hide); window.removeEventListener("blur", hide); };
+  }, [reveal, historyOpen]);
   const url = openableUrl(entry.url);
   const host = hostOf(entry.url);
-  const path = folderPath(folders, entry.folderId);
+  const path = useMemo(() => folderCaption(folders, entry.folderId), [folders, entry.folderId]);
   const trashed = Boolean(entry.deletedAt);
 
   return (
@@ -57,7 +83,7 @@ export function EntryView({ entry, mobile }: { entry: Entry; mobile?: boolean })
         </div>
         {!mobile && !trashed && (
           <div className="detail-tools">
-            <IconButton label={entry.favorite ? "Убрать из избранного" : "В избранное"} active={entry.favorite} onClick={() => mutate((d) => toggleFavorite(d, entry.id, deviceId()))}>
+            <IconButton label={entry.favorite ? "Убрать из избранного" : "В избранное"} active={entry.favorite} onClick={() => favorite(entry)}>
               <Star size={18} fill={entry.favorite ? "currentColor" : "none"} />
             </IconButton>
             <Button tone="secondary" icon={<Pencil size={15} />} onClick={() => startEdit(entry)}>
@@ -70,7 +96,7 @@ export function EntryView({ entry, mobile }: { entry: Entry; mobile?: boolean })
       {entry.type === "login" && (
         <section className="card">
           {entry.username && (
-            <Row label="Логин" tapToCopy={mobile} onCopy={() => void copySecret(entry, entry.username, "Логин")} copyLabel="Скопировать логин">
+            <Row label="Логин" tapToCopy={mobile} onCopy={() => copySecret(entry, entry.username, "Логин")} copyLabel="Скопировать логин">
               {entry.username}
             </Row>
           )}
@@ -78,14 +104,14 @@ export function EntryView({ entry, mobile }: { entry: Entry; mobile?: boolean })
             <Row
               label="Пароль"
               tapToCopy={mobile}
-              onCopy={() => void copySecret(entry, entry.password, "Пароль")}
+              onCopy={() => copySecret(entry, entry.password, "Пароль")}
               copyLabel="Скопировать пароль"
               trailing={
                 <IconButton
                   label={revealed ? "Скрыть пароль" : "Показать пароль"}
                   onClick={(e) => {
                     e.stopPropagation();
-                    setRevealed((v) => !v);
+                    setReveal(revealed ? null : { kind: "password" });
                   }}
                 >
                   <span className="reveal-text">{revealed ? "Скрыть" : "Показать"}</span>
@@ -110,7 +136,7 @@ export function EntryView({ entry, mobile }: { entry: Entry; mobile?: boolean })
                   </IconButton>
                 )
               }
-              onCopy={() => void copySecret(entry, entry.url, "Адрес")}
+              onCopy={() => copySecret(entry, entry.url, "Адрес")}
               copyLabel="Скопировать адрес"
             >
               <span className="url-host">{host || entry.url}</span>
@@ -120,6 +146,8 @@ export function EntryView({ entry, mobile }: { entry: Entry; mobile?: boolean })
         </section>
       )}
 
+      <CodeList entry={entry} shown={reveal?.kind === "code" ? reveal.id : null}
+        setShown={id => setReveal(id ? { kind: "code", id } : null)} />
       {entry.notes && (
         <section className="card">
           <div className="card-label">Заметка</div>
@@ -139,15 +167,20 @@ export function EntryView({ entry, mobile }: { entry: Entry; mobile?: boolean })
 
       {entry.passwordHistory.length > 0 && (
         <section className="card">
-          <button className="history-toggle" aria-expanded={historyOpen} onClick={() => setHistoryOpen((v) => !v)}>
+          <button className="history-toggle" aria-expanded={historyOpen} onClick={() => { setHistoryOpen((v) => !v); setReveal(null); }}>
             <History size={16} />
             <span>Прежние пароли · {entry.passwordHistory.length}</span>
             <ChevronDown size={16} className={historyOpen ? "rot" : ""} />
           </button>
           {historyOpen &&
             entry.passwordHistory.map((h, i) => (
-              <Row key={i} label={ago(h.changedAt)} onCopy={() => void copySecret(entry, h.password, "Пароль")}>
-                <PasswordText value={h.password} />
+              <Row key={i} label={ago(h.changedAt)} onCopy={() => copySecret(entry, h.password, "Пароль")}
+                copyLabel={"Скопировать прежний пароль " + (i + 1)}
+                trailing={<IconButton label={(historyIndex === i ? "Скрыть" : "Показать") + " прежний пароль " + (i + 1)}
+                  onClick={() => { setReveal(historyIndex === i ? null : { kind: "history", index: i }); }}>
+                  <span className="reveal-text">{historyIndex === i ? "Скрыть" : "Показать"}</span>
+                </IconButton>}>
+                {historyIndex === i ? <PasswordText value={h.password} /> : <span className="masked">••••••••</span>}
               </Row>
             ))}
         </section>

@@ -1,48 +1,38 @@
+[CmdletBinding()]
+param(
+  [switch]$ReuseDependencies,
+  [string]$VerifiedZip
+)
+# Local preview only. No installer registry mutation, certificate access or global tools.
 $ErrorActionPreference = "Stop"
-
-$projectRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
-$temporaryRoot = [System.IO.Path]::GetFullPath((Join-Path ([System.IO.Path]::GetTempPath()) "pandora-electron-build"))
-$systemTemp = [System.IO.Path]::GetFullPath([System.IO.Path]::GetTempPath())
-if (-not $temporaryRoot.StartsWith($systemTemp, [System.StringComparison]::OrdinalIgnoreCase)) {
-  throw "Unsafe temporary build path: $temporaryRoot"
-}
-
-if (Test-Path -LiteralPath $temporaryRoot) {
-  Remove-Item -LiteralPath $temporaryRoot -Recurse -Force
-}
-New-Item -ItemType Directory -Path $temporaryRoot | Out-Null
-
-$legacyNsis = Join-Path $env:LOCALAPPDATA "electron-builder\Cache\nsis\nsis-3.0.4.1"
-$legacyNsisResources = Join-Path $env:LOCALAPPDATA "electron-builder\Cache\nsis\nsis-resources-3.4.1"
-if (Test-Path -LiteralPath $legacyNsis) {
-  $env:ELECTRON_BUILDER_NSIS_DIR = $legacyNsis
-}
-if (Test-Path -LiteralPath $legacyNsisResources) {
-  $env:ELECTRON_BUILDER_NSIS_RESOURCES_DIR = $legacyNsisResources
-}
-
-Push-Location $projectRoot
+$root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
+if ($env:OS -ne "Windows_NT") { throw "Run this script on Windows x64." }
+$old = @{}
+$keys = @('CSC_IDENTITY_AUTO_DISCOVERY','ELECTRON_BUILDER_CACHE')
+foreach ($key in $keys) { $old[$key] = [Environment]::GetEnvironmentVariable($key, 'Process') }
+Push-Location $root
 try {
-  & npm run build
-  if ($LASTEXITCODE -ne 0) { throw "Frontend build failed." }
-
-  $builder = Join-Path $projectRoot "node_modules\.bin\electron-builder.cmd"
-  & $builder --win nsis portable "--config.directories.output=$temporaryRoot"
-  if ($LASTEXITCODE -ne 0) { throw "Windows packaging failed." }
-
-  $version = (Get-Content -LiteralPath (Join-Path $projectRoot "package.json") -Raw | ConvertFrom-Json).version
-  $releaseRoot = Join-Path $projectRoot "release"
-  New-Item -ItemType Directory -Path $releaseRoot -Force | Out-Null
-  @(
-    "Pandora-Setup-$version.exe",
-    "Pandora-Setup-$version.exe.blockmap",
-    "Pandora-Portable-$version.exe"
-  ) | ForEach-Object {
-    $source = Join-Path $temporaryRoot $_
-    if (Test-Path -LiteralPath $source) {
-      Copy-Item -LiteralPath $source -Destination (Join-Path $releaseRoot $_) -Force
-    }
+  $env:CSC_IDENTITY_AUTO_DISCOVERY = 'false'
+  $env:ELECTRON_BUILDER_CACHE = Join-Path $root "release\build-cache\packager"
+  if (!$ReuseDependencies) {
+    & npm.cmd ci --ignore-scripts --no-audit --no-fund
+    if ($LASTEXITCODE -ne 0) { throw "npm ci failed." }
+    if ($VerifiedZip) { & node scripts/prepare-electron.cjs $VerifiedZip }
+    else { & node scripts/prepare-electron.cjs }
+    if ($LASTEXITCODE -ne 0) { throw "Electron verification failed." }
   }
+  if (!(Test-Path -LiteralPath "node_modules\electron\dist\electron.exe")) { throw "Electron is not prepared." }
+  & npm.cmd run check
+  if ($LASTEXITCODE -ne 0) { throw "Checks failed." }
+  & npm.cmd run dist:preview
+  if ($LASTEXITCODE -ne 0) { throw "Preview packaging failed." }
+  & npm.cmd run verify:preview
+  if ($LASTEXITCODE -ne 0) { throw "Packaged startup verification failed." }
+  $version = (Get-Content -LiteralPath 'package.json' -Raw | ConvertFrom-Json).version
+  $file = Join-Path $root "release\preview\Pandora-Preview-$version.exe"
+  if (!(Test-Path -LiteralPath $file)) { throw "Portable preview is missing." }
+  Get-FileHash -Algorithm SHA256 -LiteralPath $file
 } finally {
   Pop-Location
+  foreach ($key in $keys) { [Environment]::SetEnvironmentVariable($key, $old[$key], 'Process') }
 }

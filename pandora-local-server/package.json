@@ -1,0 +1,14 @@
+{
+  "name": "pandora-local-server",
+  "version": "1.0.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "engines": {
+    "node": ">=24.14.0"
+  },
+  "scripts": {
+    "start": "node server.mjs serve",
+    "test": "node --test"
+  }
+}

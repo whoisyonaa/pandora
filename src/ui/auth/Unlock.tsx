@@ -1,8 +1,10 @@
 import { Delete, Fingerprint, KeyRound, Lock } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
-import { errorText, nextFrame, unlockWithBiometric, unlockWithPassword, unlockWithPin, useStore } from "../../app/store";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { errorText, nextAuthFrame, unlockWithBiometric, unlockWithPassword, unlockWithPin, useStore } from "../../app/store";
 import { useIsMobile } from "../hooks";
-import { Button, SecretField, TextField } from "../primitives";
+import { PinInput } from "./PinInput";
+import { Button, SecretField } from "../primitives";
+import { TransferButton } from "../Transfer";
 import { AuthLayout } from "./AuthLayout";
 
 export function Unlock() {
@@ -10,7 +12,8 @@ export function Unlock() {
   const notice = useStore((s) => s.notice);
   const mobile = useIsMobile();
   const [mode, setMode] = useState<"pin" | "password">(status?.pin ? "pin" : "password");
-  const [bioTried, setBioTried] = useState(false);
+  // Automatic prompting is for first launch only, never for a system lock.
+  const bioTried = useRef(useStore.getState().authRevision > 0);
 
   useEffect(() => {
     if (!status?.pin && mode === "pin") setMode("password");
@@ -25,14 +28,15 @@ export function Unlock() {
   }, []);
 
   useEffect(() => {
-    if (status?.biometric && !bioTried) {
-      setBioTried(true);
+    if (status?.biometric && !bioTried.current) {
+      bioTried.current = true;
       void bio();
     }
-  }, [status, bioTried, bio]);
+  }, [status, bio]);
 
   return (
     <AuthLayout
+      keypad={mobile && mode === "pin" && !!status?.pin}
       footer={
         status?.pin && (
           <button className="link-btn" onClick={() => setMode(mode === "pin" ? "password" : "pin")}>
@@ -41,13 +45,14 @@ export function Unlock() {
         )
       }
     >
-      <h1>Pandora</h1>
+      <h1>С возвращением</h1>
       {notice ? <p className="auth-notice">{notice}</p> : <p className="auth-lead">Хранилище заблокировано</p>}
       {mode === "pin" && status?.pin ? (
         mobile ? <PinPad biometric={status.biometric} onBiometric={bio} attempts={status.attemptsLeft} /> : <PinField attempts={status.attemptsLeft} />
       ) : (
         <PasswordForm />
       )}
+      <TransferButton auth />
     </AuthLayout>
   );
 }
@@ -61,11 +66,11 @@ function PasswordForm() {
       className="auth-form"
       onSubmit={async (e) => {
         e.preventDefault();
-        if (!password) return;
+        if (busy || !password) return;
         setBusy(true);
         setError(null);
-        await nextFrame();
         try {
+          await nextAuthFrame();
           await unlockWithPassword(password);
         } catch (err) {
           setError(errorText(err));
@@ -94,6 +99,7 @@ function PinField({ attempts }: { attempts: number }) {
       className="auth-form"
       onSubmit={async (e) => {
         e.preventDefault();
+        if (busy || pin.length < 4) return;
         setBusy(true);
         try {
           const left = await unlockWithPin(pin);
@@ -107,8 +113,8 @@ function PinField({ attempts }: { attempts: number }) {
         setBusy(false);
       }}
     >
-      <TextField label="PIN" type="password" inputMode="numeric" autoComplete="off" autoFocus maxLength={12} value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, ""))} error={error} hint={attempts < 5 ? `Осталось попыток: ${attempts}` : undefined} disabled={busy} />
-      <Button tone="primary" block type="submit" busy={busy} disabled={pin.length < 6} icon={<KeyRound size={16} />}>
+      <PinInput label="PIN" autoFocus value={pin} onChange={(v) => { setPin(v); setError(null); }} error={error} hint={attempts < 5 ? `Осталось попыток: ${attempts}` : undefined} disabled={busy} />
+      <Button tone="primary" block type="submit" busy={busy} disabled={pin.length < 4} icon={<KeyRound size={16} />}>
         Войти
       </Button>
     </form>
@@ -122,6 +128,7 @@ function PinPad({ biometric, onBiometric, attempts }: { biometric: boolean; onBi
   const [shake, setShake] = useState(false);
 
   const submit = async (value: string) => {
+    if (busy || value.length < 4) return;
     setBusy(true);
     try {
       const left = await unlockWithPin(value);
@@ -145,10 +152,20 @@ function PinPad({ biometric, onBiometric, attempts }: { biometric: boolean; onBi
     setPin(pin + d);
   };
 
+  useEffect(() => {
+    const keyDown = (event: KeyboardEvent) => {
+      if (busy || event.altKey || event.ctrlKey || event.metaKey || event.repeat || document.querySelector(".sheet")) return;
+      if (/^[0-9]$/.test(event.key)) { event.preventDefault(); press(event.key); }
+      else if (event.key === "Backspace") { event.preventDefault(); setPin(pin.slice(0, -1)); }
+      else if (event.key === "Enter" && !(event.target instanceof HTMLButtonElement)) { event.preventDefault(); void submit(pin); }
+    };
+    window.addEventListener("keydown", keyDown);
+    return () => window.removeEventListener("keydown", keyDown);
+  });
   return (
     <div className="pinpad">
-      <div className={`pin-dots${shake ? " shake" : ""}`} aria-label={`Введено цифр: ${pin.length}`}>
-        {Array.from({ length: Math.max(6, pin.length) }, (_, i) => (
+      <div className={`pin-dots${shake ? " shake" : ""}`} role="status" aria-live="polite" aria-label={`Введено цифр: ${pin.length}`}>
+        {Array.from({ length: Math.max(4, pin.length) }, (_, i) => (
           <span key={i} className={i < pin.length ? "on" : ""} />
         ))}
       </div>
@@ -162,7 +179,7 @@ function PinPad({ biometric, onBiometric, attempts }: { biometric: boolean; onBi
           </button>
         ))}
         {biometric ? (
-          <button className="pin-key is-aux" aria-label="Войти по отпечатку" onClick={onBiometric}>
+          <button className="pin-key is-aux" aria-label="Войти по отпечатку" disabled={busy} onClick={onBiometric}>
             <Fingerprint size={26} />
           </button>
         ) : (
@@ -171,16 +188,11 @@ function PinPad({ biometric, onBiometric, attempts }: { biometric: boolean; onBi
         <button className="pin-key" onClick={() => press("0")}>
           0
         </button>
-        {pin.length >= 6 ? (
-          <button className="pin-key is-go" aria-label="Войти" disabled={busy} onClick={() => void submit(pin)}>
-            OK
-          </button>
-        ) : (
-          <button className="pin-key is-aux" aria-label="Стереть" onClick={() => setPin(pin.slice(0, -1))}>
-            <Delete size={24} />
-          </button>
-        )}
+        <button className="pin-key is-aux" aria-label="Стереть" disabled={!pin.length || busy} onClick={() => setPin(pin.slice(0, -1))}>
+          <Delete size={24} />
+        </button>
       </div>
+      <Button tone="primary" className="pin-confirm" block disabled={pin.length < 4} busy={busy} onClick={() => void submit(pin)}>Войти</Button>
     </div>
   );
 }

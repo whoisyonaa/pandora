@@ -1,11 +1,13 @@
 import { ArrowRight, FileUp, ShieldCheck } from "lucide-react";
 import { useRef, useState } from "react";
-import { createVault, errorText, migrateLegacy, nextFrame, toast, useStore } from "../../app/store";
+import { createVault, errorText, migrateLegacy, nextAuthFrame, toast, useStore } from "../../app/store";
+import { readImportFile } from "../../core/readImportFile";
 import { extractLegacyEncrypted } from "../../core/legacy";
 import { estimateStrength } from "../../core/strength";
 import { ask } from "../dialogs";
 import { plural } from "../hooks";
 import { Button, SecretField, StrengthMeter } from "../primitives";
+import { TransferButton } from "../Transfer";
 import { AuthLayout } from "./AuthLayout";
 
 export function Welcome() {
@@ -21,12 +23,13 @@ function Migrate({ onFresh }: { onFresh: () => void }) {
   const [step, setStep] = useState("");
 
   const submit = async () => {
+    if (busy) return;
     if (!password) return setError("Введите мастер-пароль");
     setBusy(true);
     setError(null);
     setStep("Расшифровываю старое хранилище");
-    await nextFrame();
     try {
+      await nextAuthFrame();
       const stats = await migrateLegacy(password);
       toast(migratedSummary(stats));
     } catch (e) {
@@ -74,6 +77,7 @@ function Migrate({ onFresh }: { onFresh: () => void }) {
       >
         Начать с пустого хранилища
       </button>
+      <TransferButton auth />
     </AuthLayout>
   );
 }
@@ -87,13 +91,14 @@ function Create({ canMigrate, onMigrate }: { canMigrate: boolean; onMigrate: () 
   const strength = estimateStrength(password);
 
   const submit = async () => {
+    if (busy) return;
     if (password.length < 10) return setError("Нужно не меньше 10 символов");
     if (strength.score < 2) return setError("Пароль легко подобрать. Добавьте слов или символов");
     if (password !== confirm) return setError("Пароли не совпадают");
     setBusy(true);
     setError(null);
-    await nextFrame();
     try {
+      await nextAuthFrame();
       await createVault(password);
     } catch (e) {
       setError(errorText(e));
@@ -102,7 +107,11 @@ function Create({ canMigrate, onMigrate }: { canMigrate: boolean; onMigrate: () 
   };
 
   const importOld = async (file: File) => {
-    const text = await file.text();
+    const revision = useStore.getState().authRevision;
+    let text: string;
+    try { text = await readImportFile(file); }
+    catch (error) { toast(errorText(error), "error"); return; }
+    if (useStore.getState().phase !== "welcome" || revision !== useStore.getState().authRevision) return;
     if (!extractLegacyEncrypted(text)) {
       await ask({ title: "Файл не подошёл", body: "Это не файл синхронизации или экспорта Pandora 0.x.", confirm: "Понятно", cancel: "Закрыть" });
       return;
@@ -139,6 +148,7 @@ function Create({ canMigrate, onMigrate }: { canMigrate: boolean; onMigrate: () 
       </form>
       <p className="auth-tip">Совет: 4–5 случайных слов запомнить легче, чем короткий набор символов, а подобрать сложнее.</p>
       <div className="auth-alt">
+        <TransferButton auth />
         {canMigrate ? (
           <button className="link-btn" onClick={onMigrate}>
             Перенести пароли из прошлой версии

@@ -1,3 +1,5 @@
+import { vaultRevision } from "../core/bytes";
+import { legacyDigest } from "../core/legacy";
 import type { Platform } from "../platform/types";
 
 /** In-memory platform for store and UI tests. */
@@ -15,8 +17,10 @@ export function memoryPlatform(opts: { legacy?: string | null } = {}) {
     supportsBiometrics: false,
     vaultFile: {
       read: async () => state.vault,
-      write: async (t) => {
+      write: async (t, _preserve, expected) => {
         await new Promise((r) => setTimeout(r, Math.random() * 5));
+        const current = state.vault;
+        if (await vaultRevision(current) !== expected || current !== state.vault) throw new Error("Изменена версия");
         state.vault = t;
         state.writes.push(t);
       },
@@ -27,7 +31,8 @@ export function memoryPlatform(opts: { legacy?: string | null } = {}) {
     },
     legacy: {
       read: async () => state.legacy,
-      clear: async () => {
+      clear: async (digest) => {
+        if (!state.legacy || await legacyDigest(state.legacy) !== digest) throw new Error("Копия изменилась");
         state.legacy = null;
       },
     },

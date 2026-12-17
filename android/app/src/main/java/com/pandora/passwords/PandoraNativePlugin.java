@@ -1,16 +1,12 @@
 package com.pandora.passwords;
 
 import android.app.Activity;
-import android.content.ClipData;
-import android.content.ClipDescription;
-import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
-import android.os.PersistableBundle;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyPermanentlyInvalidatedException;
 import android.security.keystore.KeyProperties;
@@ -28,6 +24,7 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
+import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.Arrays;
 import javax.crypto.Cipher;
@@ -38,7 +35,7 @@ import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 
 /**
- * Pandora 1.0 native layer.
+ * Pandora 1.1 native layer.
  *
  * Quick unlock stores the random 256-bit VAULT KEY, never the master password.
  *  - PIN: key = HMAC-SHA256(Keystore HMAC key, salt || pin). The HMAC key never leaves the Keystore (TEE/StrongBox
@@ -61,7 +58,7 @@ public class PandoraNativePlugin extends Plugin {
 
   private final SecureRandom random = new SecureRandom();
   private final Handler main = new Handler(Looper.getMainLooper());
-  private Runnable clipboardClear;
+  private static final Object PIN_LOCK = new Object();
 
   /* ------------------------------------------------------------------ helpers */
 
@@ -78,7 +75,7 @@ public class PandoraNativePlugin extends Plugin {
   }
 
   private static boolean validPin(String pin) {
-    return pin != null && pin.matches("\\d{6,12}");
+    return pin != null && pin.matches("[0-9]{4,12}");
   }
 
   private static byte[] aad(String keyId) {
@@ -100,11 +97,28 @@ public class PandoraNativePlugin extends Plugin {
     return gen.generateKey();
   }
 
-  private byte[] pinKey(String pin, byte[] salt) throws Exception {
+  private byte[] pinKey(String pin, byte[] salt, boolean enroll) throws Exception {
     Mac mac = Mac.getInstance("HmacSHA256");
-    mac.init(pinMacKey(true));
+    SecretKey key = pinMacKey(enroll);
+    if (key == null || salt.length != 16) throw new IllegalStateException();
+    mac.init(key);
     mac.update(salt);
-    return mac.doFinal(pin.getBytes(StandardCharsets.UTF_8));
+    byte[] digits = pin.getBytes(StandardCharsets.US_ASCII);
+    try { return mac.doFinal(digits); } finally { Arrays.fill(digits, (byte) 0); }
+  }
+
+  private String counterTag(String keyId, byte[] salt, int failures) throws Exception {
+    Mac mac = Mac.getInstance("HmacSHA256");
+    mac.init(pinMacKey(false));
+    mac.update(("pandora/pin-count/" + keyId + "/").getBytes(StandardCharsets.UTF_8));
+    mac.update(salt);
+    mac.update((byte) failures);
+    return b64(mac.doFinal());
+  }
+
+  private SharedPreferences.Editor count(SharedPreferences.Editor edit, String keyId, byte[] salt, int failures) throws Exception {
+    return edit.putInt("pin_failures", failures).putInt("pin_revision", 3)
+      .putString("pin_counter_tag", counterTag(keyId, salt, failures));
   }
 
   private static byte[] seal(byte[] key, byte[] iv, byte[] plain, byte[] aad) throws Exception {
@@ -134,31 +148,39 @@ public class PandoraNativePlugin extends Plugin {
     }
   }
 
-  private void wipePin() {
-    prefs().edit().remove("pin_salt").remove("pin_iv").remove("pin_blob").remove("pin_failures").commit();
+  // Quick-unlock revocation is a durability boundary. Do not report success
+  // until SharedPreferences confirms persistence and the alias is discarded.
+  private boolean wipePin() {
+    synchronized (PIN_LOCK) {
+      deleteAlias(ALIAS_PIN_MAC);
+      return prefs().edit().remove("pin_salt").remove("pin_iv").remove("pin_blob")
+        .remove("pin_failures").remove("pin_revision").remove("pin_counter_tag").commit();
+    }
   }
 
-  private void wipeBiometric() {
-    prefs().edit().remove("bio_iv").remove("bio_blob").commit();
+  private boolean wipeBiometric() {
     deleteAlias(ALIAS_BIO);
+    return prefs().edit().remove("bio_iv").remove("bio_blob").commit();
   }
 
-  private void wipeLegacyAuth() {
+  private boolean wipeLegacyAuth() {
     SharedPreferences legacy = getContext().getSharedPreferences(LEGACY_PREFS, Context.MODE_PRIVATE);
-    legacy.edit().clear().commit();
+    boolean cleared = legacy.edit().clear().commit();
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) getContext().deleteSharedPreferences(LEGACY_PREFS);
     deleteAlias(LEGACY_ALIAS);
+    return cleared;
   }
 
   private JSObject statusObject() {
     SharedPreferences p = prefs();
-    boolean pin = p.contains("pin_blob");
+    int failures = p.getInt("pin_failures", 0);
+    boolean pin = p.contains("pin_blob") && failures >= 0 && failures < MAX_ATTEMPTS;
     boolean bio = p.contains("bio_blob");
     JSObject o = new JSObject();
     o.put("pin", pin);
     o.put("biometric", bio);
     o.put("biometricAvailable", biometricAvailable());
-    o.put("attemptsLeft", MAX_ATTEMPTS - p.getInt("pin_failures", 0));
+    o.put("attemptsLeft", pin ? MAX_ATTEMPTS - failures : 0);
     o.put("keyId", (pin || bio) ? p.getString("key_id", null) : null);
     return o;
   }
@@ -167,11 +189,15 @@ public class PandoraNativePlugin extends Plugin {
 
   @PluginMethod
   public void status(PluginCall call) {
-    call.resolve(statusObject());
+    synchronized (PIN_LOCK) { call.resolve(statusObject()); }
   }
 
   @PluginMethod
   public void enrollPin(PluginCall call) {
+    synchronized (PIN_LOCK) { enrollLocked(call); }
+  }
+
+  private void enrollLocked(PluginCall call) {
     String key = call.getString("key");
     String keyId = call.getString("keyId");
     String pin = call.getString("pin");
@@ -180,18 +206,19 @@ public class PandoraNativePlugin extends Plugin {
       return;
     }
     if (!validPin(pin)) {
-      call.reject("PIN должен состоять из 6–12 цифр");
+      call.reject("PIN должен состоять из 4–12 цифр");
       return;
     }
-    byte[] raw = unb64(key);
+    byte[] raw = null;
     byte[] k = null;
     try {
+      raw = unb64(key);
       if (raw.length != 32) throw new IllegalArgumentException("bad key");
       byte[] salt = new byte[16];
       byte[] iv = new byte[12];
       random.nextBytes(salt);
       random.nextBytes(iv);
-      k = pinKey(pin, salt);
+      k = pinKey(pin, salt, true);
       byte[] blob = seal(k, iv, raw, aad(keyId));
       String oldKeyId = prefs().getString("key_id", null);
       SharedPreferences.Editor e = prefs().edit()
@@ -201,58 +228,67 @@ public class PandoraNativePlugin extends Plugin {
         .putInt("pin_failures", 0)
         .putString("key_id", keyId);
       if (oldKeyId != null && !oldKeyId.equals(keyId)) e.remove("bio_iv").remove("bio_blob");
-      e.commit();
+      if (!count(e, keyId, salt, 0).commit()) { wipePin(); throw new IllegalStateException(); }
       call.resolve();
     } catch (Exception ex) {
       call.reject("Не удалось сохранить PIN");
     } finally {
-      Arrays.fill(raw, (byte) 0);
+      if (raw != null) Arrays.fill(raw, (byte) 0);
       if (k != null) Arrays.fill(k, (byte) 0);
     }
   }
 
   @PluginMethod
   public void unlockPin(PluginCall call) {
+    synchronized (PIN_LOCK) { unlockLocked(call); }
+  }
+
+  private void unlockLocked(PluginCall call) {
     SharedPreferences p = prefs();
     String pin = call.getString("pin");
-    if (!p.contains("pin_blob")) {
-      call.reject("Вход по PIN не настроен");
-      return;
-    }
+    if (!p.contains("pin_blob")) { call.reject("Вход по PIN не настроен"); return; }
     int failures = p.getInt("pin_failures", 0);
-    JSObject res = new JSObject();
-    if (!validPin(pin)) {
-      res.put("attemptsLeft", MAX_ATTEMPTS - failures);
-      call.resolve(res);
+    JSObject result = new JSObject();
+    if (failures < 0 || failures >= MAX_ATTEMPTS) {
+      wipePin();
+      result.put("attemptsLeft", 0);
+      call.resolve(result);
       return;
     }
-    // Count the attempt first: killing the app mid-check must not give a free try.
-    p.edit().putInt("pin_failures", failures + 1).commit();
+    if (!validPin(pin)) {
+      result.put("attemptsLeft", MAX_ATTEMPTS - failures);
+      call.resolve(result);
+      return;
+    }
     String keyId = p.getString("key_id", "");
-    byte[] k = null;
+    byte[] k = null, raw = null;
     try {
-      k = pinKey(pin, unb64(p.getString("pin_salt", "")));
-      byte[] raw = open(k, unb64(p.getString("pin_iv", "")), unb64(p.getString("pin_blob", "")), aad(keyId));
-      p.edit().putInt("pin_failures", 0).commit();
-      res.put("key", b64(raw));
-      res.put("keyId", keyId);
-      res.put("attemptsLeft", MAX_ATTEMPTS);
-      Arrays.fill(raw, (byte) 0);
-      call.resolve(res);
+      byte[] salt = unb64(p.getString("pin_salt", ""));
+      int revision = p.getInt("pin_revision", 2);
+      if (revision != 2 && revision != 3) throw new IllegalStateException();
+      if (revision == 3 && !MessageDigest.isEqual(unb64(p.getString("pin_counter_tag", "")),
+          unb64(counterTag(keyId, salt, failures)))) throw new IllegalStateException();
+      // Migrate the signed attempt counter without replacing the 1.0 sealed key.
+      // Debit and confirm persistence BEFORE evaluating the PIN; process death consumes a try.
+      if (!count(p.edit(), keyId, salt, failures + 1).commit()) throw new IllegalStateException();
+      k = pinKey(pin, salt, false);
+      raw = open(k, unb64(p.getString("pin_iv", "")), unb64(p.getString("pin_blob", "")), aad(keyId));
+      if (raw.length != 32 || !count(p.edit(), keyId, salt, 0).commit()) throw new IllegalStateException();
+      result.put("key", b64(raw));
+      result.put("keyId", keyId);
+      result.put("attemptsLeft", MAX_ATTEMPTS);
+      call.resolve(result);
     } catch (javax.crypto.AEADBadTagException bad) {
-      int left = MAX_ATTEMPTS - (failures + 1);
-      if (left <= 0) {
-        wipePin();
-        left = 0;
-      }
-      res.put("attemptsLeft", left);
-      call.resolve(res);
+      int left = MAX_ATTEMPTS - failures - 1;
+      if (left == 0) wipePin();
+      result.put("attemptsLeft", left);
+      call.resolve(result);
     } catch (Exception ex) {
-      // Keystore key lost (device reset, OS bug): the blob is unusable.
       wipePin();
-      call.reject("Вход по PIN сброшен системой. Войдите по мастер-паролю");
+      call.reject("Вход по PIN недоступен. Войдите по мастер-паролю");
     } finally {
       if (k != null) Arrays.fill(k, (byte) 0);
+      if (raw != null) Arrays.fill(raw, (byte) 0);
     }
   }
 
@@ -272,11 +308,17 @@ public class PandoraNativePlugin extends Plugin {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
       b.setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG);
     } else {
-      b.setUserAuthenticationValidityDurationSeconds(-1);
+      requireLegacyBiometricPerUse(b);
     }
     KeyGenerator gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE);
     gen.init(b.build());
     return gen.generateKey();
+  }
+
+  // API 23–29 only: the per-operation setter was replaced at API 30.
+  @SuppressWarnings("deprecation")
+  private static void requireLegacyBiometricPerUse(KeyGenParameterSpec.Builder builder) {
+    builder.setUserAuthenticationValidityDurationSeconds(-1);
   }
 
   private interface CipherDone {
@@ -349,7 +391,12 @@ public class PandoraNativePlugin extends Plugin {
         try {
           c.updateAAD(aad(keyId));
           byte[] blob = c.doFinal(raw);
-          prefs().edit().putString("bio_iv", b64(c.getIV())).putString("bio_blob", b64(blob)).putString("key_id", keyId).commit();
+          synchronized (PIN_LOCK) {
+            if (raw.length != 32) throw new IllegalStateException();
+            if (!keyId.equals(prefs().getString("key_id", keyId))) wipePin();
+            if (!prefs().edit().putString("bio_iv", b64(c.getIV())).putString("bio_blob", b64(blob))
+                .putString("key_id", keyId).commit()) { wipeBiometric(); throw new IllegalStateException(); }
+          }
           call.resolve();
         } finally {
           Arrays.fill(raw, (byte) 0);
@@ -399,24 +446,27 @@ public class PandoraNativePlugin extends Plugin {
 
   @PluginMethod
   public void disableBiometric(PluginCall call) {
-    wipeBiometric();
-    call.resolve();
+    if (wipeBiometric()) call.resolve();
+    else call.reject("Не удалось подтвердить отключение биометрии");
   }
 
   @PluginMethod
   public void clearUnlock(PluginCall call) {
-    wipePin();
-    wipeBiometric();
-    prefs().edit().remove("key_id").commit();
-    // Any 0.x quick-unlock data (it contained the master password) goes too.
-    wipeLegacyAuth();
-    call.resolve();
+    synchronized (PIN_LOCK) {
+      // Always attempt every revocation, even if an earlier operation failed.
+      boolean pin = wipePin();
+      boolean bio = wipeBiometric();
+      boolean id = prefs().edit().remove("key_id").commit();
+      boolean legacy = wipeLegacyAuth();
+      if (pin && bio && id && legacy) call.resolve();
+      else call.reject("Не удалось подтвердить отключение быстрого входа");
+    }
   }
 
   @PluginMethod
   public void clearLegacyAuth(PluginCall call) {
-    wipeLegacyAuth();
-    call.resolve();
+    if (wipeLegacyAuth()) call.resolve();
+    else call.reject("Не удалось подтвердить удаление прежнего быстрого входа");
   }
 
   /* ------------------------------------------------------------------ screen, clipboard, version */
@@ -436,37 +486,17 @@ public class PandoraNativePlugin extends Plugin {
   @PluginMethod
   public void copySecret(PluginCall call) {
     String text = call.getString("text", "");
-    long clearAfter = call.getLong("clearAfterMs", 30000L);
+    int clearAfter = call.getInt("clearAfterMs", 30000);
     main.post(() -> {
-      ClipboardManager cm = (ClipboardManager) getContext().getSystemService(Context.CLIPBOARD_SERVICE);
-      ClipData clip = ClipData.newPlainText("Pandora", text);
-      PersistableBundle extras = new PersistableBundle();
-      // Hides the value from the Android 13+ clipboard preview and keyboard suggestions.
-      if (Build.VERSION.SDK_INT >= 33) extras.putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true);
-      else extras.putBoolean("android.content.extra.IS_SENSITIVE", true);
-      clip.getDescription().setExtras(extras);
-      cm.setPrimaryClip(clip);
-      if (clipboardClear != null) main.removeCallbacks(clipboardClear);
-      if (clearAfter > 0) {
-        clipboardClear = () -> {
-          clipboardClear = null;
-          try {
-            ClipData current = cm.getPrimaryClip();
-            // In background Android hides the clipboard from us (null) — clear anyway, it is most likely ours.
-            boolean ours = current == null
-              || (current.getItemCount() > 0 && text.contentEquals(String.valueOf(current.getItemAt(0).getText())));
-            if (!ours) return;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) cm.clearPrimaryClip();
-            else cm.setPrimaryClip(ClipData.newPlainText("", ""));
-          } catch (Exception ignored) {
-            // Nothing else we can do.
-          }
-        };
-        main.postDelayed(clipboardClear, Math.min(clearAfter, 600000L));
-      }
-      call.resolve();
+      try {
+        if (!(getActivity() instanceof MainActivity)) throw new IllegalStateException();
+        OwnedClipboard.copy(getContext(), text, clearAfter);
+        call.resolve();
+      } catch (Exception e) { call.reject("Не удалось скопировать"); }
     });
   }
+
+  @Override protected void handleOnResume() { OwnedClipboard.onResume(); }
 
   @PluginMethod
   public void appVersion(PluginCall call) {
@@ -475,7 +505,7 @@ public class PandoraNativePlugin extends Plugin {
       PackageInfo info = getContext().getPackageManager().getPackageInfo(getContext().getPackageName(), 0);
       o.put("version", info.versionName);
     } catch (Exception ex) {
-      o.put("version", "1.0.0");
+      o.put("version", BuildConfig.VERSION_NAME);
     }
     call.resolve(o);
   }

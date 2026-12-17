@@ -1,0 +1,63 @@
+name: Check Pandora
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  desktop:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run prepare:electron
+      - run: npm run check
+      - run: npm run dist:preview
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - run: npm run verify:preview
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: npm ci --ignore-scripts
+      - run: npm run check
+      # All server and WebDAV tests use disposable, loopback-only fixtures.
+      - run: npm run test:live
+      - run: node --test pandora-local-server/test/server.test.mjs
+      - run: python3 -I -B scripts/test-bundle-preview.py
+      - run: sdkmanager "platforms;android-35" "build-tools;34.0.0"
+      - run: npm run apk:test
+      - run: python3 scripts/verify-apk.py --tools 34.0.0
+      - run: python3 scripts/verify-android-results.py
+      - name: Exercise the test package, never the release identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager "emulator" "system-images;android-35;google_apis;x86_64"
+          echo no | avdmanager create avd -n pandora_verify -k "system-images;android-35;google_apis;x86_64"
+          "$ANDROID_HOME/emulator/emulator" -avd pandora_verify -no-window -no-audio -no-snapshot -gpu swiftshader_indirect -no-boot-anim &
+          pid=$!
+          trap 'kill "$pid" || true' EXIT
+          timeout 360 bash -c 'adb wait-for-device; until adb shell getprop sys.boot_completed | grep -q 1; do sleep 3; done'
+          cd android
+          ./gradlew -Pandroid.testInstrumentationRunnerArguments.pandoraIsolated=true \
+            -Pandroid.testInstrumentationRunnerArguments.class=com.pandora.passwords.IdentityTest connectedDebugAndroidTest
+          cd ..
+          python3 scripts/verify-android-results.py --avd

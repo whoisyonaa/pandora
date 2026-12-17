@@ -34,7 +34,7 @@ export interface DeviceUnlock {
   clear(): Promise<void>;
 }
 
-export type ExportResult = "saved" | "shared" | "cancelled";
+export type ExportResult = "saved" | "cancelled";
 
 export interface Platform {
   kind: PlatformKind;
@@ -42,21 +42,24 @@ export interface Platform {
   supportsBiometrics: boolean;
   vaultFile: {
     read(): Promise<string | null>;
-    /** Atomic write with rotating backups. */
-    write(text: string): Promise<void>;
+    /** Atomic write with rotating backups. Compare SHA-256 of the UTF-8 file
+     * (or the literal "missing") in the same native critical section. */
+    write(text: string, preserveCurrent: boolean, expected: string): Promise<void>;
     backups(): Promise<{ name: string; at: string }[]>;
     readBackup(name: string): Promise<string>;
   };
   legacy: {
     /** Raw value of the 0.x localStorage vault, if present. */
     read(): Promise<string | null>;
-    clear(): Promise<void>;
+    clear(expectedDigest: string): Promise<void>;
   };
   unlock: DeviceUnlock;
   http(request: HttpRequest): Promise<HttpResponse>;
+  /** Returns a verified, size-limited data image; never sends the full account URL. */
+  fetchIcon?(host: string): Promise<string | null>;
   copySecret(text: string, clearAfterSeconds: number): Promise<void>;
   setScreenProtection(enabled: boolean): Promise<void>;
-  saveExport(fileName: string, text: string, mime: string): Promise<ExportResult>;
+  saveExport(fileName: string, mime: string, prepare: () => Promise<string>): Promise<ExportResult>;
   openExternal(url: string): void;
   /** System lock, sleep (desktop). */
   onSystemLock(cb: () => void): () => void;

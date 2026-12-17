@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from "vitest";
 import { encryptVault } from "../../core/__tests__/legacyReference";
+import { parseEnvelope, unlockEnvelope } from "../../core/crypto";
+import { parseDoc } from "../../core/schema";
 import { saveEntry } from "../../core/vault";
 import { deviceId, setPlatform } from "../../platform";
 import { memoryPlatform } from "../../test/memoryPlatform";
@@ -43,8 +45,14 @@ describe("store: upgrade from 0.x and everyday flows", () => {
     expect(s.phase).toBe("unlocked");
     expect(s.session!.doc.entries.map((e) => e.password).sort()).toEqual(["p1", "p2"]);
     expect(s.session!.local.security.autoLockMinutes).toBe(10);
-    expect(state.vault).toContain("pandora-vault");
-    expect(state.vault).not.toContain("p1");
+    const envelope = parseEnvelope(state.vault!);
+    expect(Object.keys(envelope).sort()).toEqual([
+      "format", "version", "kind", "deviceId", "updatedAt", "kdf", "keyId", "wrappedKey", "wrapAt", "payload",
+    ].sort());
+    expect(Object.keys(envelope.payload).sort()).toEqual(["ct", "iv"]);
+    const verified = await unlockEnvelope(envelope, OLD_PASSWORD);
+    expect(parseDoc((verified.payload as { doc: unknown }).doc)).toEqual(s.session!.doc);
+    verified.key.destroy();
     expect(state.legacy).not.toBeNull(); // old copy stays until the user removes it
 
     // Next start: the new vault opens with the same master password.
@@ -54,8 +62,45 @@ describe("store: upgrade from 0.x and everyday flows", () => {
     await unlockWithPassword(OLD_PASSWORD);
     expect(useStore.getState().session!.doc.entries).toHaveLength(2);
 
-    await removeLegacyCopy();
+    await removeLegacyCopy(OLD_PASSWORD);
     expect(state.legacy).toBeNull();
+  });
+
+  it("preserves duplicate-looking accounts, all tags and exact Unicode secrets through migration and reopen", async () => {
+    // The legacy writer used the typed bytes. The new client must also accept
+    // the composed version of the same master without normalising entry data.
+    const typed = "  Кілт · E\u0301té 2026 · 🧭  ";
+    const decomposed = typed.normalize("NFD");
+    const composed = typed.normalize("NFC");
+    expect(decomposed).not.toBe(composed);
+    const date = "2026-02-02T02:02:02.000Z";
+    const roots = [{ id: "0x-root", name: "Все", parentId: null, createdAt: date },
+      { id: "0x-project", name: "Жоба", parentId: "0x-root", createdAt: date }];
+    const a = { id: "unicode", title: "Кітапхана", username: "  qa-é  ", url: "example.test", folderId: "0x-project",
+      createdAt: date, updatedAt: date, notes: "  бірінші\r\nекінші\n  ", password: "  \t e\u0301🐉 ".repeat(320),
+      tags: ["imported", "Ғылым", "Été"], usedCount: 17 };
+    const b = { ...a, id: "unicode-old", password: "  spaced \n\n 😺  ", deletedAt: date };
+    const old = JSON.stringify(await encryptVault({ version: 1, folders: roots, entries: [a, b], settings: {} }, decomposed));
+    const { p, state } = memoryPlatform({ legacy: old });
+    let requests = 0;
+    p.http = async () => { requests++; throw new Error("Unexpected migration request"); };
+    setPlatform(p);
+    await boot();
+    await expect(migrateLegacy(composed)).resolves.toEqual({ entries: 1, trashed: 1, folders: 1 });
+    await lock();
+    await expect(unlockWithPassword(composed.trim())).rejects.toThrow();
+    await unlockWithPassword(decomposed);
+    const { doc, local } = useStore.getState().session!;
+    expect(doc.entries).toHaveLength(2);
+    for (const { usedCount, ...source } of [a, b]) {
+      expect(doc.entries.find(e => e.id === source.id)).toMatchObject(source);
+      expect(doc.usage[source.id]?.count).toBe(usedCount);
+    }
+    expect(doc.folders).toMatchObject([{ id: "0x-project", name: "Жоба", parentId: null }]);
+    expect(local.webdav).toBeNull();
+    expect(state.legacy === old).toBe(true);
+    expect(requests).toBe(0);
+    await lock();
   });
 
   it("serializes saves so the file always ends with the latest state", async () => {

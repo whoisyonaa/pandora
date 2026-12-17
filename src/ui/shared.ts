@@ -16,6 +16,12 @@ export function useVisibleEntries() {
   return useMemo(() => (doc ? filterEntries(doc, filter, query, sort) : []), [doc, filter, query, sort]);
 }
 
+/** Search confirmation must not use the previous, still-painted debounced rows. */
+export function firstVisibleEntry() {
+  const { session, filter, query, sort } = useStore.getState();
+  return session && filterEntries(session.doc, filter, query, sort)[0];
+}
+
 export function useIssueCount() {
   const entries = useStore((s) => s.session?.doc.entries);
   return useMemo(() => (entries ? auditEntries(entries).issues : 0), [entries]);
@@ -23,11 +29,9 @@ export function useIssueCount() {
 
 export function newEntry(mobile: boolean) {
   const f = useStore.getState().filter;
-  const folderId = f.kind === "folder" ? f.folderId : null;
+  const folderId = f.kind === "folder" && useStore.getState().session?.doc.folders.some(row => row.id === f.folderId) ? f.folderId : null;
   const draft = { ...blankEntry(deviceId(), folderId), favorite: f.kind === "favorites" };
-  useStore.setState({ tab: "vault", selectedId: draft.id, filter: f.kind === "trash" ? { kind: "all" } : f });
-  if (mobile) useStore.setState({ mobileStack: [] });
-  startEdit(draft);
+  startEdit(draft, { mobile });
 }
 
 export function filterTitle(filter: EntryFilter, folderName: (id: string) => string): string {
@@ -40,6 +44,8 @@ export function filterTitle(filter: EntryFilter, folderName: (id: string) => str
       return "Корзина";
     case "folder":
       return folderName(filter.folderId);
+    case "smart":
+      return "Подборка";
     default:
       return "Все записи";
   }

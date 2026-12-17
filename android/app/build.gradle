@@ -1,9 +1,14 @@
 apply plugin: 'com.android.application'
 
-def signingPropertiesFile = new File(System.getProperty('user.home'), '.pandora-signing/keystore.properties')
-def signingProperties = new Properties()
-if (signingPropertiesFile.exists()) {
-    signingProperties.load(new FileInputStream(signingPropertiesFile))
+// Gradle produces the optimized unsigned payload only. The release key is
+// never loaded by Gradle or written to its intermediates/caches.
+def prepareUnsignedRelease = project.findProperty("prepareUnsignedRelease") == "true"
+def androidRelease = new groovy.json.JsonSlurper().parse(rootProject.file("version.json"))
+if (!(androidRelease.versionName ==~ /\d+\.\d+\.\d+/) || !(androidRelease.versionCode instanceof Integer) || androidRelease.versionCode < 111) {
+    throw new GradleException('Invalid Android release version.')
+}
+if (project.hasProperty("productionSigning")) {
+    throw new GradleException('Use the two-step release workflow in docs/BUILD.md. Gradle no longer reads release keys.')
 }
 
 android {
@@ -13,8 +18,8 @@ android {
         applicationId "com.pandora.passwords"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 100
-        versionName "1.0.0"
+        versionCode androidRelease.versionCode
+        versionName androidRelease.versionName
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -22,27 +27,21 @@ android {
             ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
-    // IMPORTANT: Android only installs 1.0 over 0.x when it is signed with the SAME keystore
-    // (~/.pandora-signing/pandora-release.jks). A different key = a different app = the old vault is unreachable.
-    signingConfigs {
-        if (signingPropertiesFile.exists()) {
-            release {
-                storeFile new File(System.getProperty('user.home'), '.pandora-signing/pandora-release.jks')
-                storePassword signingProperties['storePassword']
-                keyAlias signingProperties['keyAlias']
-                keyPassword signingProperties['keyPassword']
-                enableV1Signing true
-                enableV2Signing true
-                enableV3Signing true
-                enableV4Signing true
-            }
-        }
+    buildFeatures {
+        buildConfig true
     }
+    sourceSets.main.java.exclude("**/PandoraAuthPlugin.java", "**/PandoraDiscoveryPlugin.java")
     buildTypes {
+        debug {
+            // Separate sandbox: test APK never replaces the user's installed vault.
+            applicationIdSuffix ".preview"
+            // Signed by the isolated test identity, not a production update.
+            // Tests use our same-signature instrumentation APK, not a debugger.
+            debuggable false
+            versionNameSuffix "-preview"
+            // A distinct launcher label is defined in src/debug/res.
+        }
         release {
-            if (signingPropertiesFile.exists()) {
-                signingConfig signingConfigs.release
-            }
             minifyEnabled true
             shrinkResources true
             debuggable false
@@ -54,16 +53,10 @@ android {
 tasks.configureEach { task ->
     if (task.name.toLowerCase().contains('release') && task.name.toLowerCase().contains('assemble')) {
         task.doFirst {
-            if (!signingPropertiesFile.exists()) {
-                throw new GradleException('Release signing is not configured. Expected ~/.pandora-signing/keystore.properties')
+            if (!prepareUnsignedRelease) {
+                throw new GradleException('Use the explicit unsigned preparation step in docs/BUILD.md.')
             }
         }
-    }
-}
-
-repositories {
-    flatDir{
-        dirs '../capacitor-cordova-android-plugins/src/main/libs', 'libs'
     }
 }
 
@@ -78,7 +71,6 @@ dependencies {
     testImplementation "junit:junit:$junitVersion"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
-    implementation project(':capacitor-cordova-android-plugins')
 }
 
 apply from: 'capacitor.build.gradle'

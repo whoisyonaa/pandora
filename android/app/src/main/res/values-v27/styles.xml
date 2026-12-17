@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The neutral native frame is dark in either system theme. Specify both
+         the status and the three-button bar policy before the window attaches. -->
+    <style name="AppTheme.NoActionBar" parent="AppTheme.PandoraSurface">
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+</resources>

@@ -1,9 +1,32 @@
 import { describe, expect, it } from "vitest";
-import { CorruptVaultError, VaultKey, WrongPasswordError, envelopeWrap, openEnvelope, parseEnvelope, sealEnvelope, unlockEnvelope, wrapVaultKey } from "../crypto";
+import { CorruptVaultError, VaultKey, WrongPasswordError, envelopeSize, envelopeWrap, openEnvelope, parseEnvelope, sealEnvelope, unlockEnvelope, wrapVaultKey } from "../crypto";
 
 const FAST = { m: 19 * 1024, t: 2, p: 1 };
 
 describe("vault format v2", () => {
+  it("authenticates a synced wrap on a new-format vault payload and does not reuse destroyed keys", async () => {
+    const key = VaultKey.generate();
+    const wrap = await wrapVaultKey(key, "synthetic key", FAST);
+    const env = await sealEnvelope({ kind: "sync", key, wrap, payload: { doc: { schema: 2 } }, deviceId: "test" });
+    const { openVerified } = await import("../crypto");
+    expect((await openVerified(env, key)).bound).toBe(true);
+    expect(await openEnvelope(env, key)).toEqual({ doc: { schema: 2 } });
+    await expect(openEnvelope({ ...env, wrapAt: "2020-01-01T00:00:00.000Z" }, key)).rejects.toThrow();
+    key.destroy();
+    expect(() => key.exportRaw()).toThrow();
+    await expect(openEnvelope(env, key)).rejects.toThrow();
+  });
+  it("budgets the exact serialized AES-GCM snapshot in UTF-8 including Unicode and JSON escapes", async () => {
+    const key = VaultKey.generate();
+    const wrap = await wrapVaultKey(key, "synthetic key", FAST);
+    for (const value of ["", "x", "xx", "🚲 Пример · 東京", 'на "тест"\\строка']) {
+      const input = { kind: "local" as const, key, wrap, deviceId: "десктоп", payload: { doc: { note: value } } };
+      const actual = JSON.stringify(await sealEnvelope(input));
+      expect(await envelopeSize(input)).toBe(new TextEncoder().encode(actual).byteLength);
+    }
+    key.destroy();
+  });
+
   it("round-trips and rejects a wrong password", async () => {
     const key = VaultKey.generate();
     const wrap = await wrapVaultKey(key, "correct horse battery", FAST);

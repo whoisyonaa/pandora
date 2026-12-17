@@ -1,5 +1,6 @@
 include ':app'
-include ':capacitor-cordova-android-plugins'
-project(':capacitor-cordova-android-plugins').projectDir = new File('./capacitor-cordova-android-plugins/')
+// All plugins are native Capacitor modules. Keep their generated variables, not
+// the empty Cordova convenience project and its unversioned flatDir repository.
+// If native Cordova plugins are introduced, review their dependencies explicitly.
 
 apply from: 'capacitor.settings.gradle'

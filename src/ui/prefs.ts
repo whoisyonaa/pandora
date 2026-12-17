@@ -12,8 +12,11 @@ function load(): Prefs {
     const raw = JSON.parse(localStorage.getItem(KEY) ?? "null") as Partial<Prefs> | null;
     // 0.x kept the theme separately; map its dark/light choice once.
     const legacyTheme = localStorage.getItem("pandora.theme.v1");
-    const theme = raw?.theme ?? (legacyTheme === "light" ? "light" : DEFAULTS.theme);
-    return { ...DEFAULTS, ...raw, theme };
+    const theme = raw?.theme && ["system", "dark", "light"].includes(raw.theme)
+      ? raw.theme : legacyTheme === "light" ? "light" : DEFAULTS.theme;
+    const accent = raw?.accent && ["graphite", "mint", "sky", "amber", "rose"].includes(raw.accent)
+      ? raw.accent : DEFAULTS.accent;
+    return { theme, accent, compact: raw?.compact === true };
   } catch {
     return DEFAULTS;
   }
@@ -23,7 +26,8 @@ export const usePrefs = create<Prefs>(load);
 
 export function setPrefs(patch: Partial<Prefs>) {
   usePrefs.setState(patch);
-  localStorage.setItem(KEY, JSON.stringify(usePrefs.getState()));
+  try { localStorage.setItem(KEY, JSON.stringify(usePrefs.getState())); }
+  catch { /* Appearance still applies to this session when preferences are read-only. */ }
   applyPrefs();
 }
 

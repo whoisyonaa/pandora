@@ -11,6 +11,8 @@ const COMMON = new Set(
 );
 const KEYBOARD_ROWS = ["qwertyuiop", "asdfghjkl", "zxcvbnm", "йцукенгшщзхъ", "фывапролджэ", "ячсмитьбю", "1234567890"];
 
+const KEYBOARD_RUNS = KEYBOARD_ROWS.flatMap((row) => Array.from({ length: row.length - 3 }, (_, i) => row.slice(i, i + 4)));
+
 function poolSize(pw: string): number {
   let size = 0;
   if (/[a-z]/.test(pw)) size += 26;
@@ -31,7 +33,7 @@ function penalties(pw: string): { factor: number; hint: string | null } {
     factor *= 0.7;
     hint = "Повторяющиеся символы";
   }
-  if (KEYBOARD_ROWS.some((row) => [...Array(Math.max(0, row.length - 3))].some((_, i) => lower.includes(row.slice(i, i + 4))))) {
+  if (KEYBOARD_RUNS.some((run) => lower.includes(run))) {
     factor *= 0.6;
     hint = "Ряд клавиш на клавиатуре";
   }

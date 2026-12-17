@@ -8,6 +8,7 @@ if (!globalThis.crypto?.subtle) {
 if (typeof window !== "undefined") {
   if (!window.matchMedia) {
     Object.defineProperty(window, "matchMedia", {
+      configurable: true,
       value: (query: string) => ({
         matches: false,
         media: query,

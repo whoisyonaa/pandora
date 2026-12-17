@@ -1,0 +1,4 @@
+<resources>
+    <bool name="autofill_available">false</bool>
+    <string name="autofill_suggestion">Открыть Pandora</string>
+</resources>

@@ -5,16 +5,16 @@ const versionArg = (process.argv || []).find((a) => a.startsWith("--pandora-vers
 const invoke = (channel, ...args) => ipcRenderer.invoke(channel, ...args);
 
 contextBridge.exposeInMainWorld("pandora", {
-  version: versionArg ? versionArg.slice("--pandora-version=".length) : "1.0.0",
+  version: versionArg ? versionArg.slice("--pandora-version=".length) : "1.1.0",
   vault: {
     read: () => invoke("vault:read"),
-    write: (text) => invoke("vault:write", text),
+    write: (text, preserveCurrent, expected) => invoke("vault:write", text, preserveCurrent === true, expected),
     backups: () => invoke("vault:backups"),
     readBackup: (name) => invoke("vault:readBackup", name),
   },
   legacy: {
     read: () => invoke("legacy:read"),
-    clear: () => invoke("legacy:clear"),
+    clear: (digest) => invoke("legacy:clear", digest),
   },
   unlock: {
     status: () => invoke("unlock:status"),
@@ -25,10 +25,12 @@ contextBridge.exposeInMainWorld("pandora", {
     disableBiometric: () => invoke("unlock:disableBiometric"),
     clear: () => invoke("unlock:clear"),
   },
+  fetchIcon: (host) => invoke("favicon:get", host),
   http: (request) => invoke("http:request", request),
   copySecret: (text, seconds) => invoke("copySecret", text, seconds),
   setScreenProtection: (enabled) => invoke("setScreenProtection", enabled),
-  saveExport: (fileName, text) => invoke("saveExport", fileName, text),
+  chooseExport: (name) => invoke("export:choose", name),
+  finishExport: (ticket, text) => invoke("export:finish", ticket, text),
   openExternal: (url) => invoke("openExternal", url),
   onSystemLock: (callback) => {
     const listener = () => callback();

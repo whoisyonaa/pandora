@@ -7,7 +7,7 @@ type Menu = { x: number; y: number; actions: Action[] };
 const useMenu = create<{ menu: Menu | null }>(() => ({ menu: null }));
 
 export const openMenu = (x: number, y: number, actions: Action[]) => useMenu.setState({ menu: { x, y, actions } });
-const closeMenu = () => useMenu.setState({ menu: null });
+export const closeMenu = () => useMenu.setState({ menu: null });
 
 export function ContextMenuHost() {
   const menu = useMenu((s) => s.menu);
@@ -24,7 +24,11 @@ export function ContextMenuHost() {
   useEffect(() => {
     if (!menu) return;
     const close = (e: Event) => {
-      if (e instanceof KeyboardEvent && e.key !== "Escape") return;
+      if (e instanceof KeyboardEvent) {
+        if (e.key !== "Escape") return;
+        e.preventDefault();
+        e.stopPropagation();
+      }
       if (e.type === "pointerdown" && ref.current?.contains(e.target as Node)) return;
       closeMenu();
     };

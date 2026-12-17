@@ -1,6 +1,7 @@
 import { Check, Copy, Eye, EyeOff, KeyRound, Loader2 } from "lucide-react";
-import { forwardRef, useId, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode } from "react";
+import { forwardRef, useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type KeyboardEvent, type ReactNode } from "react";
 import { hueFor, monogram } from "../core/icon";
+import { useTransientReveal } from "./hooks";
 import { estimateStrength } from "../core/strength";
 
 type Tone = "primary" | "secondary" | "ghost" | "danger";
@@ -8,7 +9,7 @@ type Tone = "primary" | "secondary" | "ghost" | "danger";
 export const Button = forwardRef<HTMLButtonElement, ButtonHTMLAttributes<HTMLButtonElement> & { tone?: Tone; busy?: boolean; icon?: ReactNode; block?: boolean }>(
   function Button({ tone = "secondary", busy, icon, block, className = "", children, disabled, ...rest }, ref) {
     return (
-      <button ref={ref} className={`btn btn-${tone}${block ? " btn-block" : ""} ${className}`} disabled={disabled || busy} aria-busy={busy || undefined} {...rest}>
+      <button ref={ref} type="button" className={`btn btn-${tone}${block ? " btn-block" : ""} ${className}`} disabled={disabled || busy} aria-busy={busy || undefined} {...rest}>
         {busy ? <Loader2 className="spin" size={16} aria-hidden /> : icon}
         {children && <span>{children}</span>}
       </button>
@@ -21,7 +22,7 @@ export const IconButton = forwardRef<HTMLButtonElement, ButtonHTMLAttributes<HTM
   ref,
 ) {
   return (
-    <button ref={ref} className={`icon-btn${active ? " is-active" : ""} ${className}`} aria-label={label} title={label} {...rest}>
+    <button ref={ref} type="button" className={`icon-btn${active ? " is-active" : ""} ${className}`} aria-label={label} title={label} {...rest}>
       {children}
     </button>
   );
@@ -35,7 +36,7 @@ export const TextField = forwardRef<HTMLInputElement, FieldProps>(function TextF
   return (
     <div className={`field ${error ? "has-error" : ""} ${className}`}>
       <label htmlFor={fid}>{label}</label>
-      <div className="field-control">
+      <div className={trailing ? "field-control with-trailing" : "field-control"}>
         <input ref={ref} id={fid} className={mono ? "mono" : undefined} aria-invalid={Boolean(error) || undefined} aria-describedby={hint || error ? `${fid}-d` : undefined} {...rest} />
         {trailing && <div className="field-trailing">{trailing}</div>}
       </div>
@@ -49,7 +50,7 @@ export const TextField = forwardRef<HTMLInputElement, FieldProps>(function TextF
 });
 
 export const SecretField = forwardRef<HTMLInputElement, FieldProps & { extra?: ReactNode }>(function SecretField({ extra, ...props }, ref) {
-  const [shown, setShown] = useState(false);
+  const [shown, setShown] = useTransientReveal(props.disabled);
   return (
     <TextField
       ref={ref}
@@ -62,7 +63,7 @@ export const SecretField = forwardRef<HTMLInputElement, FieldProps & { extra?: R
       trailing={
         <>
           {extra}
-          <IconButton type="button" label={shown ? "Скрыть" : "Показать"} onClick={() => setShown((v) => !v)}>
+          <IconButton type="button" disabled={props.disabled} label={(shown ? "Скрыть: " : "Показать: ") + props.label} onClick={() => setShown((v) => !v)}>
             {shown ? <EyeOff size={18} /> : <Eye size={18} />}
           </IconButton>
         </>
@@ -85,10 +86,25 @@ export function Switch({ checked, onChange, label, description, disabled }: { ch
 }
 
 export function Segmented<T extends string>({ value, options, onChange, label }: { value: T; options: { value: T; label: string }[]; onChange: (v: T) => void; label: string }) {
+  const tabStop = Math.max(0, options.findIndex((o) => o.value === value));
+  const move = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey || event.defaultPrevented) return;
+    const n = options.length;
+    const next = event.key === "Home" ? 0 : event.key === "End" ? n - 1 :
+      event.key === "ArrowDown" || event.key === "ArrowRight" ? (index + 1) % n :
+      event.key === "ArrowUp" || event.key === "ArrowLeft" ? (index + n - 1) % n : -1;
+    if (next === -1) return;
+    event.preventDefault();
+    const buttons = event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="radio"]');
+    buttons?.[next]?.focus();
+    onChange(options[next]!.value);
+  };
   return (
-    <div className="segmented" role="radiogroup" aria-label={label}>
-      {options.map((o) => (
-        <button key={o.value} type="button" role="radio" aria-checked={value === o.value} className={value === o.value ? "is-on" : ""} onClick={() => onChange(o.value)}>
+    <div className="segmented" role="radiogroup" aria-label={label} data-count={options.length}>
+      {options.map((o, index) => (
+        <button key={o.value} type="button" role="radio" aria-checked={value === o.value}
+          tabIndex={index === tabStop ? 0 : -1} onKeyDown={(e) => move(e, index)}
+          className={value === o.value ? "is-on" : ""} onClick={() => onChange(o.value)}>
           {o.label}
         </button>
       ))}
@@ -135,8 +151,9 @@ export function StrengthMeter({ password, compact }: { password: string; compact
 
 /** Password with digits and symbols tinted, so 0/O and l/1 are easy to tell apart when read aloud or retyped. */
 export function PasswordText({ value }: { value: string }) {
+  if (value.length > 256) return <span className="pw-text" dir="ltr">{value}</span>;
   return (
-    <span className="pw-text">
+    <span className="pw-text" dir="ltr">
       {Array.from(value).map((ch, i) => (
         <span key={i} className={/\d/.test(ch) ? "pw-d" : /[A-Za-zА-Яа-яЁё]/.test(ch) ? undefined : "pw-s"}>
           {ch}
@@ -146,17 +163,27 @@ export function PasswordText({ value }: { value: string }) {
   );
 }
 
-export function CopyButton({ onCopy, label }: { onCopy: () => void; label: string }) {
+export function CopyButton({ onCopy, label }: { onCopy: () => Promise<boolean>; label: string }) {
   const [done, setDone] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
   return (
     <IconButton
       label={label}
       className="copy-btn"
-      onClick={(e) => {
+      disabled={busy}
+      onClick={async (e) => {
         e.stopPropagation();
-        onCopy();
-        setDone(true);
-        setTimeout(() => setDone(false), 1200);
+        setBusy(true);
+        clearTimeout(timer.current);
+        setDone(false);
+        try {
+          if (await onCopy()) {
+            setDone(true);
+            timer.current = setTimeout(() => setDone(false), 1200);
+          }
+        } finally { setBusy(false); }
       }}
     >
       {done ? <Check size={17} /> : <Copy size={17} />}

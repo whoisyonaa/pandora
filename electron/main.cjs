@@ -1,6 +1,6 @@
 "use strict";
 /**
- * Pandora 1.0 — Electron main process.
+ * Pandora 1.1 — Electron main process.
  *
  * Security model
  *  - The UI is served from a custom privileged scheme (app://pandora) with a strict CSP; no file:// pages
@@ -18,7 +18,23 @@ const fsp = require("node:fs/promises");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 
-const APP_ID = "com.pandora.passwords";
+const { fetchIcon } = require("./favicon.cjs");
+const preview = require("../package.json").pandoraPreview === true;
+// A packaged build can verify just its first screen without UI, input data,
+// selected paths or IPC extensions. It never opens an existing profile.
+const selfCheck = app.isPackaged && (process.argv.includes("--pandora-package-check") ||
+  (preview && process.argv.includes("--pandora-preview-check")));
+const checkDir = selfCheck ? fs.mkdtempSync(path.join(require("node:os").tmpdir(), "pandora-clean-check-")) : null;
+if (checkDir) {
+  for (const name of ["appData", "userData", "sessionData", "temp", "logs", "crashDumps", "downloads"]) {
+    const dir = path.join(checkDir, name);
+    fs.mkdirSync(dir);
+    app.setPath(name, dir);
+  }
+  app.commandLine.appendSwitch("disable-background-networking");
+  app.commandLine.appendSwitch("disable-component-update");
+}
+const APP_ID = preview ? "com.pandora.passwords.preview" : "com.pandora.passwords";
 const SCHEME = "app";
 const HOST = "pandora";
 const ORIGIN = `${SCHEME}://${HOST}`;
@@ -32,6 +48,7 @@ const SCRYPT = { N: 1 << 16, r: 8, p: 1, maxmem: 160 * 1024 * 1024 };
 const CSP = [
   "default-src 'self'",
   "script-src 'self' 'wasm-unsafe-eval'",
+  "worker-src 'self'",
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data:",
   "font-src 'self'",
@@ -44,7 +61,13 @@ const CSP = [
 
 app.setAppUserModelId(APP_ID);
 // Same productName → same userData folder as 0.x, so the legacy localStorage and the old auth file are found.
-app.setName("Pandora");
+app.setName(preview ? "Pandora Preview" : "Pandora");
+if (preview && !checkDir) {
+  const location = path.join(app.getPath("appData"), "Pandora Preview");
+  fs.mkdirSync(location, { recursive: true });
+  app.setPath("userData", location);
+  app.setPath("sessionData", location);
+}
 
 protocol.registerSchemesAsPrivileged([
   { scheme: SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, codeCache: true } },
@@ -98,19 +121,26 @@ function str(value, max = 4096) {
   return value;
 }
 
-async function atomicWrite(file, text) {
+async function atomicWrite(file, text, beforeRename) {
   await fsp.mkdir(path.dirname(file), { recursive: true });
   const tmp = `${file}.${crypto.randomBytes(4).toString("hex")}.tmp`;
-  const fh = await fsp.open(tmp, "w", 0o600);
+  const fh = await fsp.open(tmp, "wx", 0o600);
   try {
-    await fh.writeFile(text, "utf8");
-    await fh.sync();
-  } finally {
-    await fh.close();
+    try {
+      await fh.writeFile(text, "utf8");
+      await fh.sync();
+    } finally {
+      await fh.close();
+    }
+    if (await fsp.readFile(tmp, "utf8") !== text) throw new Error("Проверка временной записи не пройдена");
+  } catch (error) {
+    await fsp.rm(tmp, { force: true }).catch(() => undefined);
+    throw error;
   }
   // Antivirus and indexers on Windows sometimes hold the target for a moment.
   for (let attempt = 0; ; attempt++) {
     try {
+      if (beforeRename) await beforeRename();
       await fsp.rename(tmp, file);
       return;
     } catch (error) {
@@ -123,9 +153,11 @@ async function atomicWrite(file, text) {
   }
 }
 
-async function readIfExists(file) {
+async function readIfExists(file, encoding = "utf8") {
   try {
-    return await fsp.readFile(file, "utf8");
+    const info = await fsp.stat(file);
+    if (info.size > MAX_VAULT_BYTES) throw new Error("Размер хранилища превышает 64 МиБ.");
+    return await fsp.readFile(file, encoding);
   } catch (error) {
     if (error.code === "ENOENT") return null;
     throw error;
@@ -159,33 +191,50 @@ async function listBackups() {
   }
 }
 
-async function rotateBackup() {
-  const current = await readIfExists(vaultPath());
-  if (!current || !looksLikeVault(current)) return;
+// The critical section is shared by every renderer. Check the actual bytes
+// before staging and again just before each rename (including Windows retries).
+async function confirmedFile(expected) {
+  const raw = await readIfExists(vaultPath(), null);
+  const current = raw === null ? "missing" : crypto.createHash("sha256").update(raw).digest("hex");
+  if (expected !== current) throw new Error("Основной файл изменился. Повторите чтение перед записью");
+  return raw;
+}
+
+async function stageBackup(preserveCurrent, expected) {
+  const raw = await confirmedFile(expected);
+  const current = raw === null ? null : raw.toString("utf8");
+  if (current === null || (!preserveCurrent && !looksLikeVault(current))) return [];
   const backups = await listBackups();
-  if (backups[0] && Date.now() - Date.parse(backups[0].at) < BACKUP_MIN_INTERVAL_MS) return;
+  const age = backups[0] ? Date.now() - Date.parse(backups[0].at) : Infinity;
+  if (!preserveCurrent && age >= 0 && age < BACKUP_MIN_INTERVAL_MS) return [];
   const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
   let name = `vault-${stamp}.pdv`;
-  if (backups.some((b) => b.name === name)) name = `vault-${stamp}-${Date.now() % 1000}.pdv`;
-  await atomicWrite(path.join(backupDir(), name), current);
-  for (const old of (await listBackups()).slice(BACKUP_KEEP)) {
-    await fsp.rm(path.join(backupDir(), old.name), { force: true }).catch(() => undefined);
-  }
+  while (backups.some((b) => b.name === name)) name = `vault-${stamp}-${crypto.randomInt(100000000)}.pdv`;
+  const target = path.join(backupDir(), name);
+  await atomicWrite(target, current);
+  if (await readIfExists(target) !== current) throw new Error("Не удалось проверить резервную копию. Основной файл не изменён");
+  // Never prune the just-created copy, even when the clock moved back.
+  // Keep all prior versions until the new main file is confirmed.
+  return backups.slice(BACKUP_KEEP - 1);
 }
 
 let writeChain = Promise.resolve();
 
 handle("vault:read", () => readIfExists(vaultPath()));
 
-handle("vault:write", (text) => {
+handle("vault:write", (text, preserveCurrent = false, expected) => {
   str(text, MAX_VAULT_BYTES);
-  if (!looksLikeVault(text)) throw new Error("Отказ: это не файл хранилища Pandora 1.0.");
+  if (Buffer.byteLength(text, "utf8") > MAX_VAULT_BYTES) throw new Error("Размер хранилища превышает 64 МиБ.");
+  if (!looksLikeVault(text)) throw new Error("Отказ: это не файл хранилища Pandora.");
   // Serialize writes in the main process too, so two renderer calls can never interleave on disk.
   const job = writeChain.then(async () => {
-    await rotateBackup().catch(() => undefined);
-    await atomicWrite(vaultPath(), text);
+    const prune = await stageBackup(preserveCurrent === true, expected);
+    await atomicWrite(vaultPath(), text, () => confirmedFile(expected));
     const back = await fsp.readFile(vaultPath(), "utf8");
-    if (back !== text) throw new Error("Файл записался с ошибкой. Данные не потеряны: попробуйте ещё раз.");
+    if (back !== text) throw new Error("Не удалось подтвердить запись. Проверьте последнюю копию.");
+    for (const old of prune) {
+      await fsp.rm(path.join(backupDir(), old.name), { force: true }).catch(() => undefined);
+    }
     // The 0.x quick-unlock file held the master password (DPAPI). Once a 1.0 vault exists it is useless and risky.
     await fsp.rm(legacyAuthPath(), { force: true }).catch(() => undefined);
   });
@@ -195,10 +244,12 @@ handle("vault:write", (text) => {
 
 handle("vault:backups", () => listBackups());
 
-handle("vault:readBackup", (name) => {
+handle("vault:readBackup", async (name) => {
   str(name, 64);
   if (!/^vault-\d{8}T\d{6}Z(-\d+)?\.pdv$/.test(name)) throw new Error("Некорректное имя копии.");
-  return fsp.readFile(path.join(backupDir(), name), "utf8");
+  const text = await readIfExists(path.join(backupDir(), name));
+  if (text === null) throw new Error("Копия больше не найдена. Обновите список");
+  return text;
 });
 
 /* ---------------------------------------------------------------- legacy (0.x) vault */
@@ -225,117 +276,142 @@ async function withLegacyPage(script) {
 }
 
 handle("legacy:read", async () => {
-  const value = await withLegacyPage(`localStorage.getItem(${JSON.stringify(LEGACY_KEY)})`).catch(() => null);
-  return typeof value === "string" && value.length <= MAX_VAULT_BYTES ? value : null;
+  const value = await withLegacyPage(`localStorage.getItem(${JSON.stringify(LEGACY_KEY)})`);
+  if (value === null) return null;
+  if (typeof value !== "string" || Buffer.byteLength(value, "utf8") > MAX_VAULT_BYTES)
+    throw new Error("Не удалось проверить хранилище Pandora 0.x");
+  return value;
 });
 
-handle("legacy:clear", async () => {
-  await withLegacyPage(
-    `(() => { for (const k of Object.keys(localStorage)) if (k.startsWith("pandora.")) localStorage.removeItem(k); return true; })()`,
-  );
-  await fsp.rm(legacyAuthPath(), { force: true }).catch(() => undefined);
+handle("legacy:clear", async (digest) => {
+  if (typeof digest !== "string" || !/^[a-f0-9]{64}$/.test(digest)) throw new Error("Нет подтверждения переноса");
+  const completed = await withLegacyPage(`(async () => {
+    const key = ${JSON.stringify(LEGACY_KEY)};
+    const text = localStorage.getItem(key);
+    if (!text) return false;
+    const bytes = new TextEncoder().encode(text);
+    const sum = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+    const hash = Array.from(sum, b => b.toString(16).padStart(2, "0")).join("");
+    if (hash !== ${JSON.stringify(digest)} || localStorage.getItem(key) !== text) return false;
+    for (const name of ["pandora.syncDeviceId.v1", "pandora.debugLog.v1", "pandora.biometricUnlock.v1", "pandora.theme.v1"]) {
+      localStorage.removeItem(name);
+    }
+    localStorage.removeItem(key);
+    return localStorage.getItem(key) === null;
+  })()`);
+  if (!completed) throw new Error("Копия изменилась. Удаление отменено");
+  await fsp.rm(legacyAuthPath(), { force: true });
 });
 
-/* ---------------------------------------------------------------- quick unlock (PIN) */
+/* -------------------------------------------------------- device-local quick unlock */
 
 function scryptKey(pin, salt) {
   return new Promise((resolve, reject) =>
-    crypto.scrypt(pin.normalize("NFKC"), salt, 32, SCRYPT, (err, key) => (err ? reject(err) : resolve(key))),
+    crypto.scrypt(pin, salt, 32, SCRYPT, (err, key) => (err ? reject(err) : resolve(key))),
   );
 }
 
+function secureStorageReady() {
+  return safeStorage.isEncryptionAvailable() &&
+    !(process.platform === "linux" && safeStorage.getSelectedStorageBackend?.() === "basic_text");
+}
+
 function readUnlock() {
+  if (!secureStorageReady()) return null;
   try {
     const raw = JSON.parse(fs.readFileSync(unlockPath(), "utf8"));
-    if (raw && raw.v === 2 && typeof raw.blob === "string") return raw;
+    if (![2, 3].includes(raw?.v) || typeof raw.blob !== "string" || raw.blob.length > 8192) return null;
+    const inner = JSON.parse(safeStorage.decryptString(Buffer.from(raw.blob, "base64")));
+    // 1.0 stored a DPAPI-protected box and a separate counter. Upgrade on the next attempt.
+    const state = raw.v === 2 ? { ...inner, keyId: raw.keyId, failures: raw.failures } : inner;
+    if (typeof state.keyId !== "string" || !state.keyId || state.keyId.length > 100 ||
+        !Number.isInteger(state.failures) || state.failures < 0 || state.failures >= PIN_ATTEMPTS ||
+        Buffer.from(state.iv, "base64").length !== 12 || Buffer.from(state.salt, "base64").length !== 16 ||
+        Buffer.from(state.wrapped, "base64").length !== 48) return null;
+    return state;
   } catch {
-    /* absent or damaged */
+    return null;
   }
-  return null;
 }
 
 async function writeUnlock(state) {
-  await atomicWrite(unlockPath(), JSON.stringify(state));
+  if (!secureStorageReady()) throw new Error("Защищённое хранилище ОС недоступно.");
+  const blob = safeStorage.encryptString(JSON.stringify(state)).toString("base64");
+  await atomicWrite(unlockPath(), JSON.stringify({ v: 3, blob }));
 }
 
 async function wipeUnlock() {
-  const file = unlockPath();
-  try {
-    const size = fs.statSync(file).size;
-    fs.writeFileSync(file, crypto.randomBytes(Math.max(size, 64)));
-  } catch {
-    /* nothing to overwrite */
-  }
-  await fsp.rm(file, { force: true });
+  await fsp.rm(unlockPath(), { force: true });
 }
 
-function validPin(pin) {
-  return typeof pin === "string" && /^\d{6,12}$/.test(pin);
+// One attempt at a time, including enrollment and revocation.
+let unlockChain = Promise.resolve();
+function secureHandle(name, fn) {
+  handle(name, (...args) => {
+    const work = unlockChain.then(() => fn(...args));
+    unlockChain = work.catch(() => undefined);
+    return work;
+  });
 }
 
-handle("unlock:status", async () => {
+const validPin = (pin) => typeof pin === "string" && /^\d{4,12}$/.test(pin);
+
+secureHandle("unlock:status", () => {
   const state = readUnlock();
   return {
-    pin: Boolean(state),
-    biometric: false,
-    biometricAvailable: false,
-    attemptsLeft: state ? PIN_ATTEMPTS - state.failures : PIN_ATTEMPTS,
-    keyId: state ? state.keyId : null,
+    pin: !!state, biometric: false, biometricAvailable: false,
+    attemptsLeft: state ? PIN_ATTEMPTS - state.failures : PIN_ATTEMPTS, keyId: state?.keyId ?? null,
   };
 });
 
-handle("unlock:enrollPin", async (key, keyId, pin) => {
+secureHandle("unlock:enrollPin", async (key, keyId, pin) => {
   str(key, 128);
-  str(keyId, 128);
-  if (!validPin(pin)) throw new Error("PIN должен состоять из 6–12 цифр.");
-  if (!safeStorage.isEncryptionAvailable()) throw new Error("Защищённое хранилище Windows недоступно.");
+  str(keyId, 100);
+  if (!validPin(pin)) throw new Error("PIN должен состоять из 4–12 цифр.");
+  if (!secureStorageReady()) throw new Error("Защищённое хранилище ОС недоступно.");
   const raw = Buffer.from(key, "base64");
-  if (raw.length !== 32) throw new Error("Некорректный ключ.");
+  if (raw.length !== 32 || !keyId) throw new Error("Некорректный ключ.");
   const salt = crypto.randomBytes(16);
   const iv = crypto.randomBytes(12);
-  const kek = await scryptKey(pin, salt);
-  const cipher = crypto.createCipheriv("aes-256-gcm", kek, iv);
-  cipher.setAAD(Buffer.from(`pandora/quick-unlock/${keyId}`));
-  const wrapped = Buffer.concat([cipher.update(raw), cipher.final(), cipher.getAuthTag()]);
-  kek.fill(0);
-  raw.fill(0);
-  const inner = JSON.stringify({ salt: salt.toString("base64"), iv: iv.toString("base64"), wrapped: wrapped.toString("base64") });
-  const blob = safeStorage.encryptString(inner).toString("base64");
-  await writeUnlock({ v: 2, keyId, blob, failures: 0 });
+  let kek;
+  try {
+    kek = await scryptKey(pin, salt);
+    const cipher = crypto.createCipheriv("aes-256-gcm", kek, iv);
+    cipher.setAAD(Buffer.from("pandora/quick-unlock/" + keyId));
+    const wrapped = Buffer.concat([cipher.update(raw), cipher.final(), cipher.getAuthTag()]);
+    await writeUnlock({ keyId, salt: salt.toString("base64"), iv: iv.toString("base64"), wrapped: wrapped.toString("base64"), failures: 0 });
+  } finally {
+    kek?.fill(0);
+    raw.fill(0);
+  }
 });
 
-handle("unlock:unlockPin", async (pin) => {
+secureHandle("unlock:unlockPin", async (pin) => {
   const state = readUnlock();
-  if (!state) throw new Error("Быстрый вход не настроен.");
-  if (!validPin(pin)) return { attemptsLeft: PIN_ATTEMPTS - state.failures };
-  let inner;
+  if (!state) throw new Error("Быстрый вход недоступен. Войдите по мастер-паролю.");
+  if (!validPin(pin)) throw new Error("PIN должен состоять из 4–12 цифр.");
+  const failures = state.failures + 1;
+  // Charge an attempt *before* computing the key. A crash never grants an extra attempt.
+  await writeUnlock({ ...state, failures });
+  let kek;
+  let raw;
   try {
-    inner = JSON.parse(safeStorage.decryptString(Buffer.from(state.blob, "base64")));
-  } catch {
-    await wipeUnlock();
-    throw new Error("Данные быстрого входа повреждены. Войдите по мастер-паролю.");
-  }
-  const kek = await scryptKey(pin, Buffer.from(inner.salt, "base64"));
-  try {
-    const data = Buffer.from(inner.wrapped, "base64");
-    const decipher = crypto.createDecipheriv("aes-256-gcm", kek, Buffer.from(inner.iv, "base64"));
-    decipher.setAAD(Buffer.from(`pandora/quick-unlock/${state.keyId}`));
+    kek = await scryptKey(pin, Buffer.from(state.salt, "base64"));
+    const data = Buffer.from(state.wrapped, "base64");
+    const decipher = crypto.createDecipheriv("aes-256-gcm", kek, Buffer.from(state.iv, "base64"));
+    decipher.setAAD(Buffer.from("pandora/quick-unlock/" + state.keyId));
     decipher.setAuthTag(data.subarray(data.length - 16));
-    const raw = Buffer.concat([decipher.update(data.subarray(0, data.length - 16)), decipher.final()]);
-    if (state.failures) await writeUnlock({ ...state, failures: 0 });
-    const key = raw.toString("base64");
-    raw.fill(0);
-    return { key, keyId: state.keyId, attemptsLeft: PIN_ATTEMPTS };
-  } catch {
-    const failures = state.failures + 1;
-    if (failures >= PIN_ATTEMPTS) {
-      await wipeUnlock();
-      return { attemptsLeft: 0 };
+    try {
+      raw = Buffer.concat([decipher.update(data.subarray(0, data.length - 16)), decipher.final()]);
+    } catch {
+      if (failures >= PIN_ATTEMPTS) await wipeUnlock();
+      return { attemptsLeft: Math.max(0, PIN_ATTEMPTS - failures) };
     }
-    await writeUnlock({ ...state, failures });
-    return { attemptsLeft: PIN_ATTEMPTS - failures };
+    await writeUnlock({ ...state, failures: 0 });
+    return { key: raw.toString("base64"), keyId: state.keyId, attemptsLeft: PIN_ATTEMPTS };
   } finally {
-    kek.fill(0);
+    raw?.fill(0);
+    kek?.fill(0);
   }
 });
 
@@ -346,12 +422,13 @@ handle("unlock:unlockBiometric", () => {
   throw new Error("Биометрия на компьютере пока не поддерживается.");
 });
 handle("unlock:disableBiometric", () => undefined);
-handle("unlock:clear", () => wipeUnlock());
+secureHandle("unlock:clear", () => wipeUnlock());
+handle("favicon:get", (host) => fetchIcon(host));
 
 /* ---------------------------------------------------------------- network (WebDAV) */
 
 const ALLOWED_METHODS = new Set(["GET", "PUT", "HEAD", "PROPFIND", "MKCOL"]);
-const ALLOWED_HEADERS = new Set(["authorization", "content-type", "depth", "if-match", "if-none-match", "accept"]);
+const ALLOWED_HEADERS = new Set(["authorization", "content-type", "depth", "if-match", "if-none-match", "accept", "cache-control", "pragma"]);
 
 handle("http:request", async (request) => {
   if (!request || typeof request !== "object") throw new Error("Некорректный запрос.");
@@ -377,14 +454,30 @@ handle("http:request", async (request) => {
       cache: "no-store",
       signal: controller.signal,
     });
-    const text = await res.text();
+    if (Number(res.headers.get("content-length") || 0) > MAX_VAULT_BYTES) {
+      controller.abort();
+      throw new Error("Снимок слишком большой");
+    }
+    let size = 0;
+    const chunks = [];
+    if (res.body) {
+      for await (const chunk of res.body) {
+        size += chunk.byteLength;
+        if (size > MAX_VAULT_BYTES) {
+          controller.abort();
+          throw new Error("Снимок слишком большой");
+        }
+        chunks.push(Buffer.from(chunk));
+      }
+    }
+    const text = Buffer.concat(chunks, size).toString("utf8");
     const out = {};
     res.headers.forEach((value, key) => {
       out[key.toLowerCase()] = value;
     });
-    return { status: res.status, body: text.slice(0, MAX_VAULT_BYTES), headers: out };
+    return { status: res.status, body: text, headers: out };
   } catch (error) {
-    throw new Error(error.name === "AbortError" ? "Сервер не ответил за 30 секунд." : `Нет связи с сервером: ${error.message}`);
+    throw new Error(error.name === "AbortError" ? "Сервер не ответил за 30 секунд." : "Нет связи с сервером.");
   } finally {
     clearTimeout(timer);
   }
@@ -393,16 +486,44 @@ handle("http:request", async (request) => {
 /* ---------------------------------------------------------------- clipboard, screen, files, links */
 
 let clipboardTimer = null;
+let clipboardClaim = null;
+const digest = (value) => crypto.createHash("sha256").update(value).digest("hex");
+function formatSignature() {
+  const formats = clipboard.availableFormats();
+  if (!formats.length) return null;
+  return JSON.stringify(formats.slice().sort());
+}
+function clearOwnedClipboard() {
+  if (clipboardTimer) clearTimeout(clipboardTimer);
+  clipboardTimer = null;
+  const owned = clipboardClaim;
+  clipboardClaim = null;
+  if (!owned) return;
+  try {
+    // Same visible text can belong to a later, unrelated rich-text copy.
+    // Recheck the formats around the text read, and never clear on errors.
+    if (formatSignature() === owned.formats && digest(clipboard.readText()) === owned.digest &&
+        formatSignature() === owned.formats) clipboard.clear();
+  } catch {
+    // Clipboard ownership could not be confirmed. Leave it untouched.
+  }
+}
 handle("copySecret", (text, seconds) => {
-  str(text, 100_000);
+  str(text, 200_000);
   clipboard.writeText(text);
   if (clipboardTimer) clearTimeout(clipboardTimer);
+  clipboardTimer = null;
+  clipboardClaim = null;
   const s = Number(seconds);
   if (s > 0) {
-    clipboardTimer = setTimeout(() => {
-      clipboardTimer = null;
-      if (clipboard.readText() === text) clipboard.clear();
-    }, Math.min(s, 600) * 1000);
+    try {
+      const formats = formatSignature();
+      if (!formats) return;
+      clipboardClaim = { digest: digest(text), formats };
+      clipboardTimer = setTimeout(clearOwnedClipboard, Math.min(s, 600) * 1000);
+    } catch {
+      // The copy succeeded, but a busy clipboard is not ours to erase later.
+    }
   }
 });
 
@@ -410,23 +531,65 @@ handle("setScreenProtection", (enabled) => {
   mainWindow?.setContentProtection(Boolean(enabled));
 });
 
-handle("saveExport", async (fileName, text) => {
-  str(fileName, 200);
-  str(text, MAX_VAULT_BYTES);
-  const safeName = fileName.replace(/[\\/:*?"<>|]/g, "_");
-  const ext = path.extname(safeName).slice(1) || "txt";
-  const result = await dialog.showSaveDialog(mainWindow, {
-    defaultPath: path.join(app.getPath("downloads"), safeName),
-    filters: [{ name: ext.toUpperCase(), extensions: [ext] }],
-  });
-  if (result.canceled || !result.filePath) return "cancelled";
-  await atomicWrite(result.filePath, text);
-  return "saved";
+// Native Save As is a two-phase operation. The picker receives no credentials;
+// renderer rechecks the session before consuming this single-use destination.
+let choosing = false;
+let destination = null;
+handle("export:choose", async (name) => {
+  const fileName = str(name, 100);
+  if (!/^pandora(?:-backup)?-\d{4}-\d{2}-\d{2}\.(?:csv|pdv)$/.test(fileName)) throw new Error("Некорректное имя экспорта");
+  if (choosing) throw new Error("Окно сохранения уже открыто");
+  const ext = path.extname(fileName).slice(1);
+  choosing = true;
+  destination = null;
+  try {
+    const result = await dialog.showSaveDialog(mainWindow, {
+      defaultPath: path.join(app.getPath("downloads"), fileName),
+      filters: [{ name: ext.toUpperCase(), extensions: [ext] }],
+    });
+    if (result.canceled || !result.filePath) return {};
+    if (path.extname(result.filePath).toLowerCase() !== "." + ext) throw new Error("Укажите расширение ." + ext);
+    const parent = await fsp.realpath(path.dirname(result.filePath));
+    const internal = await fsp.realpath(userData());
+    const relative = path.relative(internal, parent);
+    if (relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative)) {
+      throw new Error("Выберите папку за пределами профиля Pandora");
+    }
+    const ticket = crypto.randomUUID();
+    destination = { path: path.join(parent, path.basename(result.filePath)), ticket, ext, until: performance.now() + 90_000 };
+    return { ticket };
+  } finally { choosing = false; }
 });
+
+handle("export:finish", async (ticket, text) => {
+  const current = destination;
+  if (!current || current.ticket !== ticket) throw new Error("Выберите файл ещё раз");
+  destination = null;
+  if (text === null) return;
+  if (performance.now() > current.until) throw new Error("Выберите файл ещё раз");
+  str(text, MAX_VAULT_BYTES);
+  if (Buffer.byteLength(text, "utf8") > MAX_VAULT_BYTES) throw new Error("Размер экспорта превышает 64 МиБ");
+  if (current.ext === "pdv") {
+    let env;
+    try { env = JSON.parse(text); } catch { /* invalid format */ }
+    if (env?.format !== "pandora-vault" || env.version !== 2 || env.kind !== "sync" || !env.payload?.ct) {
+      throw new Error("Нужна зашифрованная копия");
+    }
+  } else if (!text.startsWith("name,url,username,password,note,folder,type,favorite\r\n")) {
+    throw new Error("Неверный формат CSV");
+  }
+  try {
+    await atomicWrite(current.path, text);
+    if (await readIfExists(current.path) !== text) throw new Error("Нет подтверждения записи");
+  } catch {
+    throw new Error("Не удалось подтвердить экспорт. Проверьте файл и свободное место");
+  }
+});
+
 
 handle("openExternal", async (url) => {
   const target = new URL(str(url, 2048));
-  if (target.protocol !== "https:" && target.protocol !== "http:") throw new Error("Ссылка не поддерживается.");
+  if (target.username || target.password || (target.protocol !== "https:" && target.protocol !== "http:")) throw new Error("Ссылка не поддерживается.");
   await shell.openExternal(target.toString());
 });
 
@@ -474,13 +637,37 @@ function registerAppProtocol() {
 /* ---------------------------------------------------------------- window */
 
 function readWindowState() {
+  // BrowserWindow.getNormalBounds() and Display.workArea use the same DIP
+  // coordinates. Do not scale them again on a mixed-DPI Windows desktop.
+  const { screen } = require("electron");
+  const primary = screen.getPrimaryDisplay().workArea;
+  let saved;
   try {
-    const s = JSON.parse(fs.readFileSync(windowStatePath(), "utf8"));
-    if (Number.isFinite(s.width) && Number.isFinite(s.height)) return s;
-  } catch {
-    /* default */
+    saved = JSON.parse(fs.readFileSync(windowStatePath(), "utf8"));
+  } catch { /* position preferences are optional */ }
+  const usable = n => Number.isSafeInteger(n) && n > 0;
+  if (!usable(saved?.width) || !usable(saved?.height)) saved = { width: 1240, height: 800 };
+  let work = primary, most = 0;
+  if (Number.isSafeInteger(saved.x) && Number.isSafeInteger(saved.y)) {
+    // Use the monitor containing the largest part of the old window; a removed
+    // monitor has zero intersection, so recentre on the current primary.
+    for (const { workArea: area } of screen.getAllDisplays()) {
+      const across = Math.min(saved.x + saved.width, area.x + area.width) - Math.max(saved.x, area.x);
+      const down = Math.min(saved.y + saved.height, area.y + area.height) - Math.max(saved.y, area.y);
+      if (across > 0 && down > 0 && across * down > most) {
+        most = across * down;
+        work = area;
+      }
+    }
   }
-  return { width: 1240, height: 800 };
+  const minWidth = Math.min(work.width, 820), minHeight = Math.min(work.height, 560);
+  const clamp = (value, lo, hi) => Math.min(hi, Math.max(lo, value));
+  const width = clamp(saved.width, minWidth, work.width), height = clamp(saved.height, minHeight, work.height);
+  const fit = (original, edge, free) => most ? clamp(original, edge, edge + free) : edge + Math.round(free / 2);
+  return {
+    x: fit(saved.x, work.x, work.width - width), y: fit(saved.y, work.y, work.height - height),
+    width, height, minWidth, minHeight, maximized: saved.maximized === true,
+  };
 }
 
 function iconPath() {
@@ -495,10 +682,10 @@ function createWindow() {
     height: state.height,
     x: state.x,
     y: state.y,
-    minWidth: 820,
-    minHeight: 560,
+    minWidth: state.minWidth,
+    minHeight: state.minHeight,
     show: false,
-    title: "Pandora",
+    title: preview ? "Pandora Preview" : "Pandora",
     icon: iconPath(),
     backgroundColor: dark ? "#0c0c0d" : "#f5f5f3",
     titleBarStyle: "hidden",
@@ -516,9 +703,11 @@ function createWindow() {
       additionalArguments: [`--pandora-version=${app.getVersion()}`],
     },
   });
+  // Pre-login previews and credentials must not wait for a vault preference.
+  mainWindow.setContentProtection(true);
   if (state.maximized) mainWindow.maximize();
   mainWindow.removeMenu();
-  mainWindow.once("ready-to-show", () => mainWindow?.show());
+  if (!checkDir) mainWindow.once("ready-to-show", () => mainWindow?.show());
 
   const wc = mainWindow.webContents;
   wc.setWindowOpenHandler(({ url }) => {
@@ -548,6 +737,32 @@ function createWindow() {
     mainWindow = null;
   });
 
+  if (checkDir) {
+    wc.setBackgroundThrottling(false);
+    const stop = setTimeout(() => app.exit(3), 25_000);
+    wc.once("did-finish-load", async () => {
+      try {
+        if (wc.getURL() !== ORIGIN + "/index.html" || app.getPath("userData") !== path.join(checkDir, "userData"))
+          throw new Error("Unexpected startup context");
+        const ready = await wc.executeJavaScript(`(async () => {
+          for (let i = 0; i < 160; i++) {
+            if (location.protocol === "app:" && location.hostname === "pandora" &&
+                document.querySelectorAll(".auth-form input[type=password]").length === 2 &&
+                typeof window.pandora?.vault?.read === "function" && !window.process && !window.require)
+              return window.pandora.version;
+            await new Promise(resolve => setTimeout(resolve, 100));
+          }
+          return null;
+        })()`);
+        if (ready !== app.getVersion() || fs.existsSync(vaultPath())) throw new Error("Startup check incomplete");
+        fs.writeFileSync(path.join(checkDir, "ready.json"), JSON.stringify({
+          version: ready, name: app.getName(), electron: process.versions.electron, isolated: true, packaged: true,
+        }), { flag: "wx", mode: 0o600 });
+        clearTimeout(stop);
+        app.exit(0);
+      } catch { app.exit(2); }
+    });
+  }
   void mainWindow.loadURL(`${ORIGIN}/index.html`);
 }
 
@@ -574,12 +789,6 @@ app.on("web-contents-created", (_e, contents) => {
   contents.on("will-attach-webview", (event) => event.preventDefault());
 });
 
-app.on("before-quit", () => {
-  if (clipboardTimer) {
-    clearTimeout(clipboardTimer);
-    clipboardTimer = null;
-    clipboard.clear();
-  }
-});
+app.on("before-quit", clearOwnedClipboard);
 
 app.on("window-all-closed", () => app.quit());

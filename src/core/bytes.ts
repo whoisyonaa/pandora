@@ -43,6 +43,20 @@ export function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
   return diff === 0;
 }
 
+/** Exact byte comparison for local publication checkpoints and legacy sources. */
+export async function sha256Text(text: string): Promise<string> {
+  const bytes = encoder.encode(text);
+  try {
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+    return Array.from(digest, b => b.toString(16).padStart(2, "0")).join("");
+  } finally { wipe(bytes); }
+}
+
+/** Native persistence revision; the sentinel is distinct from an empty file. */
+export async function vaultRevision(text: string | null): Promise<string> {
+  return text === null ? "missing" : sha256Text(text);
+}
+
 export function newId(): string {
   return crypto.randomUUID();
 }

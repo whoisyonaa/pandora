@@ -3,7 +3,8 @@ import { useState } from "react";
 import { errorText, setBiometric, setPin, toast, useStore } from "../../app/store";
 import { platform } from "../../platform";
 import { Sheet } from "../Sheet";
-import { Button, Switch, TextField } from "../primitives";
+import { PinInput } from "./PinInput";
+import { Button, Switch } from "../primitives";
 
 /** PIN setup. Used right after creating/migrating a vault and from Settings. */
 export function PinSetupSheet({ open, onClose, intro }: { open: boolean; onClose: () => void; intro?: string }) {
@@ -14,13 +15,16 @@ export function PinSetupSheet({ open, onClose, intro }: { open: boolean; onClose
   const [error, setError] = useState<string | null>(null);
 
   const save = async () => {
-    if (!/^\d{6,12}$/.test(pin)) return setError("PIN — от 6 до 12 цифр");
+    if (busy) return;
+    if (!/^\d{4,12}$/.test(pin)) return setError("PIN — от 4 до 12 цифр");
     if (/^(\d)\1+$/.test(pin) || "01234567890".includes(pin) || "09876543210".includes(pin)) return setError("Такой PIN угадают первым. Выберите другой");
     if (pin !== again) return setError("PIN не совпадает");
     setBusy(true);
     try {
       await setPin(pin);
-      if (bio && platform().supportsBiometrics) await setBiometric(true).catch(() => toast("Биометрию включить не удалось", "error"));
+      if (platform().supportsBiometrics && (bio || useStore.getState().unlockStatus?.biometric)) {
+        await setBiometric(bio).catch(() => toast(bio ? "Биометрию включить не удалось" : "Не удалось подтвердить отключение биометрии", "error"));
+      }
       toast("Быстрый вход включён");
       onClose();
     } catch (e) {
@@ -30,7 +34,7 @@ export function PinSetupSheet({ open, onClose, intro }: { open: boolean; onClose
   };
 
   return (
-    <Sheet open={open} onClose={onClose} title="Быстрый вход" size="small">
+    <Sheet open={open} busy={busy} onClose={onClose} title="Быстрый вход" size="small">
       <form
         className="dialog-form"
         onSubmit={(e) => {
@@ -39,11 +43,11 @@ export function PinSetupSheet({ open, onClose, intro }: { open: boolean; onClose
         }}
       >
         <p className="dialog-body">{intro ?? "PIN открывает хранилище только на этом устройстве. После 5 ошибок он сбрасывается, и нужен мастер-пароль."}</p>
-        <TextField label="PIN, от 6 цифр" type="password" inputMode="numeric" autoComplete="off" autoFocus maxLength={12} value={pin} onChange={(e) => setPinValue(e.target.value.replace(/\D/g, ""))} />
-        <TextField label="Повторите PIN" type="password" inputMode="numeric" autoComplete="off" maxLength={12} value={again} onChange={(e) => setAgain(e.target.value.replace(/\D/g, ""))} error={error} />
-        {platform().supportsBiometrics && <Switch checked={bio} onChange={setBio} label="Вход по отпечатку или лицу" />}
+        <PinInput label="PIN, от 4 до 12 цифр" hint="Лучше 6 и больше. После пяти ошибок понадобится мастер-пароль." autoFocus value={pin} disabled={busy} onChange={setPinValue} />
+        <PinInput label="Повторите PIN" value={again} disabled={busy} onChange={setAgain} error={error} />
+        {platform().supportsBiometrics && <Switch checked={bio} disabled={busy} onChange={setBio} label="Вход по отпечатку или лицу" />}
         <div className="dialog-actions">
-          <Button type="button" tone="ghost" onClick={onClose}>
+          <Button type="button" tone="ghost" disabled={busy} onClick={onClose}>
             Не сейчас
           </Button>
           <Button type="submit" tone="primary" busy={busy} icon={platform().supportsBiometrics ? <Fingerprint size={16} /> : undefined}>
@@ -57,13 +61,16 @@ export function PinSetupSheet({ open, onClose, intro }: { open: boolean; onClose
 
 export function QuickUnlockOffer() {
   const offer = useStore((s) => s.offerQuickUnlock);
+  const renewing = useStore((s) => !!s.unlockStatus?.keyId && s.unlockStatus.keyId === s.fileKeyId);
   const kind = platform().kind;
   if (!offer || kind === "web") return null;
   return (
     <PinSetupSheet
       open
       onClose={() => useStore.setState({ offerQuickUnlock: false })}
-      intro="Чтобы не вводить мастер-пароль каждый раз, задайте PIN для этого устройства. Мастер-пароль понадобится, если PIN сбросится."
+      intro={renewing ?
+        "Обновите PIN для этой версии Pandora. После первого сохранения старый быстрый вход перестанет работать. Без нового PIN понадобится мастер-пароль." :
+        "Чтобы не вводить мастер-пароль каждый раз, задайте PIN для этого устройства. Мастер-пароль понадобится, если PIN сбросится."}
     />
   );
 }

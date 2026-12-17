@@ -1,8 +1,12 @@
+import { CollectionControl, useFilterFeedback } from "./Collections";
+import { CollectionShelf } from "./CollectionShelf";
 import { ChevronRight, Cloud, CloudOff, Folder, FolderPlus, Inbox, KeyRound, Lock, Plus, Search, Settings as SettingsIcon, ShieldCheck, Sparkles, Star, Trash2 } from "lucide-react";
 import { useCallback, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
-import { copySecret, lock, mutate, selectEntry, startEdit, syncNow, useStore } from "../app/store";
+import { commitDoc, copySecret, lock, selectEntry, startEdit, syncNow, useStore } from "../app/store";
 import type { EntryFilter, Folder as FolderT, SortMode } from "../core/types";
-import { deleteFolder, emptyTrash, moveEntry, renameFolder } from "../core/vault";
+import { folderCaption, folderRows, folderSummary } from "../core/folders";
+import { PAGE, Pages } from "./Pages";
+import { deleteFolder, renameFolder } from "../core/vault";
 import { deviceId } from "../platform";
 import { CommandPalette } from "./CommandPalette";
 import { openMenu } from "./ContextMenu";
@@ -12,20 +16,20 @@ import { Health } from "./Health";
 import { ago, isTypingTarget, useHotkeys } from "./hooks";
 import { Button, Empty, IconButton, Kbd } from "./primitives";
 import { Settings } from "./Settings";
-import { filterTitle, newEntry, useIssueCount, useVisibleEntries } from "./shared";
-import { entryActions, trash } from "./vault/actions";
-import { confirmDiscard, EntryEditor } from "./vault/EntryEditor";
+import { filterTitle, firstVisibleEntry, newEntry, useIssueCount, useVisibleEntries } from "./shared";
+import { clearTrash, entryActions, moveTo as relocate, trash } from "./vault/actions";
+import { navigate, EntryEditor } from "./vault/EntryEditor";
 import { EntryList } from "./vault/EntryList";
 import { EntryView } from "./vault/EntryView";
 import { newFolder } from "./vault/FolderPicker";
 
-const sameFilter = (a: EntryFilter, b: EntryFilter) => a.kind === b.kind && (a.kind !== "folder" || (b.kind === "folder" && a.folderId === b.folderId));
+const sameFilter = (a: EntryFilter, b: EntryFilter) => a.kind === b.kind && (a.kind !== "smart" || (b.kind === "smart" && a.id === b.id)) && (a.kind !== "folder" || (b.kind === "folder" && a.folderId === b.folderId));
 
 export function Desktop() {
   const tab = useStore((s) => s.tab);
   const [palette, setPalette] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
-  const create = useCallback(() => void confirmDiscard().then((ok) => ok && newEntry(false)), []);
+  const create = useCallback(() => void navigate(() => newEntry(false)), []);
 
   useHotkeys({
     "mod+k": (e) => (e.preventDefault(), setPalette(true)),
@@ -49,15 +53,24 @@ export function Desktop() {
           <Search size={15} />
           <input
             ref={searchRef}
+            aria-label="Поиск по хранилищу"
             placeholder="Поиск"
             value={useStore((s) => s.query)}
             onChange={(e) => useStore.setState({ query: e.target.value, tab: "vault" })}
             onKeyDown={(e) => {
-              if (e.key === "Escape") useStore.setState({ query: "" });
+              if (e.nativeEvent.isComposing) return;
+              if (e.key === "Escape") {
+                e.preventDefault();
+                useStore.setState({ query: "" });
+              }
               if (e.key === "ArrowDown" || e.key === "Enter") {
                 e.preventDefault();
-                (document.querySelector(".entry-row") as HTMLElement | null)?.click();
-                searchRef.current?.blur();
+                const first = firstVisibleEntry();
+                if (!first) return;
+                void navigate(() => {
+                  selectEntry(first.id);
+                  document.querySelector<HTMLElement>(".entry-list")?.focus({ preventScroll: true });
+                });
               }
             }}
           />
@@ -92,7 +105,7 @@ export function Desktop() {
   );
 }
 
-function NavItem({ icon, label, count, active, onClick, onDrop, onContext, indent = 0, trailing }: { icon: ReactNode; label: string; count?: number; active: boolean; onClick: () => void; onDrop?: (entryId: string) => void; onContext?: (x: number, y: number) => void; indent?: number; trailing?: ReactNode }) {
+function NavItem({ icon, label, count, active, onClick, onDrop, onContext }: { icon: ReactNode; label: string; count?: number; active: boolean; onClick: () => void; onDrop?: (entryId: string) => void; onContext?: (x: number, y: number) => void }) {
   const [over, setOver] = useState(false);
   const dnd = onDrop
     ? {
@@ -112,7 +125,6 @@ function NavItem({ icon, label, count, active, onClick, onDrop, onContext, inden
   return (
     <button
       className={`nav-item${active ? " is-active" : ""}${over ? " is-drop" : ""}`}
-      style={{ paddingLeft: 10 + indent * 14 }}
       onClick={onClick}
       onContextMenu={
         onContext
@@ -124,9 +136,8 @@ function NavItem({ icon, label, count, active, onClick, onDrop, onContext, inden
       }
       {...dnd}
     >
-      {trailing}
       {icon}
-      <span className="nav-label">{label}</span>
+      <span className="nav-label" title={label}>{label}</span>
       {count !== undefined && count > 0 && <span className="nav-count">{count}</span>}
     </button>
   );
@@ -137,22 +148,19 @@ function Sidebar({ onNew }: { onNew: () => void }) {
   const filter = useStore((s) => s.filter);
   const tab = useStore((s) => s.tab);
   const sync = useStore((s) => s.sync);
-  const lastSync = useStore((s) => s.session!.local.webdav?.lastSyncAt ?? null);
+  const pending = useStore((s) => !!s.session?.local.webdav?.pendingChanges);
+  const waiting = pending && sync.status !== "error" && sync.status !== "running";
+  const lastSync = useStore((s) => s.sync.checkedAt ?? s.session!.local.webdav?.lastSyncAt ?? null);
   const issues = useIssueCount();
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
 
-  const counts = useMemo(() => {
-    const live = doc.entries.filter((e) => !e.deletedAt);
-    const byFolder = new Map<string, number>();
-    live.forEach((e) => e.folderId && byFolder.set(e.folderId, (byFolder.get(e.folderId) ?? 0) + 1));
-    return { all: live.length, fav: live.filter((e) => e.favorite).length, unfiled: live.filter((e) => !e.folderId).length, trash: doc.entries.length - live.length, byFolder };
-  }, [doc.entries]);
+  const counts = useMemo(() => folderSummary(doc.folders, doc.entries), [doc.folders, doc.entries]);
 
-  const go = (f: EntryFilter) => useStore.setState({ tab: "vault", filter: f, selectedId: null, editing: null });
+  const go = (f: EntryFilter) => void navigate(() => useStore.setState({ tab: "vault", filter: f, selectedId: null, query: "" }));
   const isOn = (f: EntryFilter) => tab === "vault" && sameFilter(filter, f);
-  const moveTo = (folderId: string | null) => (entryId: string) => mutate((d) => moveEntry(d, entryId, folderId, deviceId()));
+  const moveTo = (folderId: string | null) => (entryId: string) => void navigate(() => void relocate(entryId, folderId));
 
-  const folderMenu = (f: FolderT, x: number, y: number) =>
+  const folderMenu = (f: FolderT, caption: string, x: number, y: number) =>
     openMenu(x, y, [
       { id: "sub", label: "Вложенная папка", icon: <FolderPlus size={16} />, run: () => void newFolder(f.id) },
       {
@@ -160,8 +168,15 @@ function Sidebar({ onNew }: { onNew: () => void }) {
         label: "Переименовать",
         icon: <Folder size={16} />,
         run: async () => {
-          const name = await ask({ title: "Переименовать папку", confirm: "Сохранить", input: { label: "Название", initial: f.name, validate: (v) => (v.trim() ? null : "Введите название") } });
-          if (name) mutate((d) => renameFolder(d, f.id, name, deviceId()));
+          await ask({
+            title: "Переименовать папку", confirm: "Сохранить",
+            input: { label: "Название", initial: f.name, validate: (v) => (!v.trim() ? "Введите название" : v.trim().length > 200 ? "Не больше 200 символов" : null) },
+            run: (name) => commitDoc((doc) => {
+              const current = doc.folders.find((item) => item.id === f.id);
+              if (current?.name !== f.name) throw new Error("Папка изменилась. Выберите её ещё раз");
+              return renameFolder(doc, f.id, name, deviceId());
+            }),
+          });
         },
       },
       {
@@ -170,59 +185,28 @@ function Sidebar({ onNew }: { onNew: () => void }) {
         icon: <Trash2 size={16} />,
         danger: true,
         run: async () => {
-          const ok = await ask({ title: `Удалить «${f.name}»?`, body: "Записи из папки и вложенных папок останутся и переместятся в «Без папки».", confirm: "Удалить папку", danger: true });
+          const source = useStore.getState().session?.doc;
+          const ok = await ask({
+            title: "Удалить «" + caption + "»?", body: "Записи из папки и вложенных папок останутся и переместятся в «Без папки».", confirm: "Удалить папку", danger: true,
+            run: () => commitDoc((doc) => {
+              if (doc !== source) throw new Error("Список изменился. Проверьте папку ещё раз");
+              return deleteFolder(doc, f.id, deviceId());
+            }),
+          });
           if (ok === null) return;
-          mutate((d) => deleteFolder(d, f.id, deviceId()));
           if (filter.kind === "folder") go({ kind: "all" });
         },
       },
     ]);
 
-  const tree = (parentId: string | null, depth: number): ReactNode =>
-    doc.folders
-      .filter((f) => f.parentId === parentId)
-      .sort((a, b) => a.name.localeCompare(b.name, "ru"))
-      .map((f) => {
-        const hasKids = doc.folders.some((c) => c.parentId === f.id);
-        const closed = collapsed.has(f.id);
-        return (
-          <div key={f.id}>
-            <NavItem
-              icon={<Folder size={16} />}
-              label={f.name}
-              count={counts.byFolder.get(f.id)}
-              indent={depth}
-              active={isOn({ kind: "folder", folderId: f.id })}
-              onClick={() => go({ kind: "folder", folderId: f.id })}
-              onDrop={moveTo(f.id)}
-              onContext={(x, y) => folderMenu(f, x, y)}
-              trailing={
-                hasKids ? (
-                  <span
-                    className={`nav-caret${closed ? "" : " is-open"}`}
-                    role="button"
-                    aria-label={closed ? "Развернуть" : "Свернуть"}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setCollapsed((s) => {
-                        const n = new Set(s);
-                        if (n.has(f.id)) n.delete(f.id);
-                        else n.add(f.id);
-                        return n;
-                      });
-                    }}
-                  >
-                    <ChevronRight size={13} />
-                  </span>
-                ) : (
-                  <span className="nav-caret is-empty" />
-                )
-              }
-            />
-            {hasKids && !closed && tree(f.id, depth + 1)}
-          </div>
-        );
-      });
+  const [folderQuery, setFolderQuery] = useState("");
+  const [requested, setPage] = useState(0);
+  const tree = useMemo(() => {
+    const q = folderQuery.trim().toLowerCase();
+    const rows = folderRows(doc.folders, q ? undefined : collapsed);
+    return q ? rows.filter(({label}) => label.toLowerCase().includes(q)) : rows;
+  }, [doc.folders, collapsed, folderQuery]);
+  const page = Math.max(0, Math.min(requested, Math.ceil(tree.length / PAGE) - 1));
 
   return (
     <aside className="sidebar">
@@ -234,28 +218,55 @@ function Sidebar({ onNew }: { onNew: () => void }) {
         <NavItem icon={<Star size={16} />} label="Избранное" count={counts.fav} active={isOn({ kind: "favorites" })} onClick={() => go({ kind: "favorites" })} />
         <NavItem icon={<Inbox size={16} />} label="Без папки" count={counts.unfiled} active={isOn({ kind: "unfiled" })} onClick={() => go({ kind: "unfiled" })} onDrop={moveTo(null)} />
         <div className="nav-heading">
+          <span>Подборки</span>
+          <CollectionControl />
+        </div>
+        <CollectionShelf />
+        <div className="nav-heading">
           <span>Папки</span>
           <IconButton label="Новая папка" onClick={() => void newFolder()}>
             <FolderPlus size={15} />
           </IconButton>
         </div>
-        {doc.folders.length ? tree(null, 0) : <p className="nav-empty">Перетащите сюда записи, чтобы разложить их по папкам</p>}
+        {(doc.folders.length > PAGE || folderQuery) && <div className="nav-filter">
+          <input type="search" aria-label="Поиск по папкам" placeholder="Найти папку" value={folderQuery}
+            onChange={(e) => { setFolderQuery(e.target.value); setPage(0); }} />
+          <Pages count={tree.length} page={page} set={setPage} />
+        </div>}
+        {!doc.folders.length ? <p className="nav-empty">Перетащите сюда записи, чтобы разложить их по папкам</p> :
+          !tree.length ? <p className="nav-empty">Такой папки нет</p> :
+          tree.slice(page * PAGE, page * PAGE + PAGE).map(({ folder: f, depth, hasChildren, title, label }) => {
+            const closed = collapsed.has(f.id);
+            return <div className="nav-branch" key={f.id} style={{ paddingInlineStart: Math.min(4, depth) * 10 }} title={label}>
+              {hasChildren && !folderQuery.trim() ? <button
+                className={"nav-caret" + (closed ? "" : " is-open")} aria-expanded={!closed}
+                aria-label={(closed ? "Развернуть: " : "Свернуть: ") + title}
+                onClick={() => setCollapsed((s) => {
+                  const next = new Set(s);
+                  if (next.has(f.id)) next.delete(f.id); else next.add(f.id);
+                  return next;
+                })}><ChevronRight size={14}/></button> : <span className="nav-caret" />}
+              <NavItem icon={<Folder size={16}/>} label={title} count={counts.byFolder.get(f.id)}
+                active={isOn({ kind: "folder", folderId: f.id })} onClick={() => go({ kind: "folder", folderId: f.id })}
+                onDrop={moveTo(f.id)} onContext={(x, y) => void navigate(() => folderMenu(f, title, x, y))} />
+            </div>;
+          })}
         <div className="nav-sep" />
-        <NavItem icon={<ShieldCheck size={16} />} label="Проверка паролей" count={issues} active={tab === "health"} onClick={() => useStore.setState({ tab: "health" })} />
-        <NavItem icon={<Sparkles size={16} />} label="Генератор" active={tab === "generator"} onClick={() => useStore.setState({ tab: "generator" })} />
+        <NavItem icon={<ShieldCheck size={16} />} label="Проверка паролей" count={issues} active={tab === "health"} onClick={() => void navigate(() => useStore.setState({ tab: "health" }))} />
+        <NavItem icon={<Sparkles size={16} />} label="Генератор" active={tab === "generator"} onClick={() => void navigate(() => useStore.setState({ tab: "generator" }))} />
         <NavItem icon={<Trash2 size={16} />} label="Корзина" count={counts.trash} active={isOn({ kind: "trash" })} onClick={() => go({ kind: "trash" })} />
       </nav>
       <div className="sidebar-foot">
         <button
-          className={`sync-pill is-${sync.status}`}
-          onClick={() => (sync.status === "off" ? useStore.setState({ tab: "settings" }) : void syncNow())}
+          className={`sync-pill is-${sync.status}`} data-pending={waiting || undefined}
+          onClick={() => (sync.status === "off" || sync.status === "error" ? void navigate(() => useStore.setState({ tab: "settings" })) : void syncNow())}
           title={sync.message ?? undefined}
         >
           {sync.status === "off" ? <CloudOff size={15} /> : <Cloud size={15} />}
-          <span>{sync.status === "off" ? "Синхронизация выкл." : sync.status === "running" ? "Синхронизация…" : sync.status === "error" ? "Ошибка синхронизации" : `Синхронизировано ${ago(lastSync)}`}</span>
+          <span>{sync.status === "off" ? "Синхронизация выкл." : sync.status === "running" ? "Синхронизация…" : sync.status === "error" ? "Ошибка синхронизации" : waiting ? "Есть изменения" : lastSync ? `Синхронизировано ${ago(lastSync)}` : "Нет синхронизаций"}</span>
         </button>
         <div className="sidebar-foot-row">
-          <NavItem icon={<SettingsIcon size={16} />} label="Настройки" active={tab === "settings"} onClick={() => useStore.setState({ tab: "settings" })} />
+          <NavItem icon={<SettingsIcon size={16} />} label="Настройки" active={tab === "settings"} onClick={() => void navigate(() => useStore.setState({ tab: "settings" }))} />
           <IconButton label="Заблокировать (Ctrl+L)" onClick={() => void lock()}>
             <Lock size={16} />
           </IconButton>
@@ -267,14 +278,16 @@ function Sidebar({ onNew }: { onNew: () => void }) {
 
 function ListPane({ onNew }: { onNew: () => void }) {
   const entries = useVisibleEntries();
+  const feedback = useFilterFeedback();
   const filter = useStore((s) => s.filter);
   const query = useStore((s) => s.query);
   const sort = useStore((s) => s.sort);
   const selectedId = useStore((s) => s.selectedId);
   const folders = useStore((s) => s.session!.doc.folders);
-  const title = filterTitle(filter, (id) => folders.find((f) => f.id === id)?.name ?? "Папка");
+  const smartTitle = useStore((s) => filter.kind === "smart" ? s.session?.doc.collections?.find((c) => !c.deletedAt && c.id === filter.id)?.name : undefined);
+  const title = useMemo(() => smartTitle ?? filterTitle(filter, id => folderCaption(folders, id)), [smartTitle, filter, folders]);
 
-  const open = (id: string) => void confirmDiscard().then((ok) => ok && selectEntry(id));
+  const open = (id: string) => void navigate(() => selectEntry(id));
 
   useHotkeys({
     ArrowDown: (e) => {
@@ -294,7 +307,7 @@ function ListPane({ onNew }: { onNew: () => void }) {
     Delete: (e) => {
       if (isTypingTarget(e.target) || document.querySelector(".sheet")) return;
       const sel = entries.find((x) => x.id === selectedId);
-      if (sel && !sel.deletedAt && !useStore.getState().editing) trash(sel);
+      if (sel && !sel.deletedAt && !useStore.getState().editing) void trash(sel);
     },
     "mod+shift+c": (e) => {
       const sel = entries.find((x) => x.id === selectedId);
@@ -305,7 +318,7 @@ function ListPane({ onNew }: { onNew: () => void }) {
       if (sel?.username && !isTypingTarget(e.target)) (e.preventDefault(), void copySecret(sel, sel.username, "Логин"));
     },
     Enter: (e) => {
-      if (isTypingTarget(e.target) || document.querySelector(".sheet, .ctx-menu")) return;
+      if (isTypingTarget(e.target) || (e.target instanceof Element && e.target.closest("button, a, [role=button]"))) return;
       const sel = entries.find((x) => x.id === selectedId);
       if (sel && !sel.deletedAt && !useStore.getState().editing) startEdit(sel);
     },
@@ -322,10 +335,7 @@ function ListPane({ onNew }: { onNew: () => void }) {
           entries.length > 0 && (
             <Button
               tone="ghost"
-              onClick={async () => {
-                const ok = await ask({ title: "Очистить корзину?", body: "Записи удалятся навсегда на всех устройствах.", confirm: "Очистить", danger: true });
-                if (ok !== null) mutate(emptyTrash);
-              }}
+              onClick={() => void clearTrash()}
             >
               Очистить
             </Button>
@@ -343,17 +353,17 @@ function ListPane({ onNew }: { onNew: () => void }) {
         <EntryList
           entries={entries}
           selectedId={selectedId}
+          scope={JSON.stringify([filter, query, sort])}
           trash={filter.kind === "trash"}
           draggable
           onOpen={(e) => open(e.id)}
           onContext={(e, x, y) => {
-            selectEntry(e.id);
-            openMenu(x, y, entryActions(e));
+            void navigate(() => { selectEntry(e.id); openMenu(x, y, entryActions(e)); });
           }}
         />
       ) : (
         <div className="listpane-empty">
-          {query ? (
+          {feedback.empty ?? (query ? (
             <Empty icon={<Search size={24} />} title="Ничего не нашлось">
               Поиск идёт по названию, сайту, логину, заметкам и меткам.
             </Empty>
@@ -361,9 +371,10 @@ function ListPane({ onNew }: { onNew: () => void }) {
             <Empty icon={<Trash2 size={24} />} title="Корзина пуста" />
           ) : (
             <Empty icon={<KeyRound size={24} />} title="Здесь пока пусто" action={<Button onClick={onNew} icon={<Plus size={15} />}>Добавить запись</Button>} />
-          )}
+          ))}
         </div>
       )}
+      {feedback.editor}
     </section>
   );
 }
