@@ -42,7 +42,19 @@ jobs:
       - run: npm run test:live
       - run: node --test pandora-local-server/test/server.test.mjs
       - run: python3 -I -B scripts/test-bundle-preview.py
-      - run: sdkmanager "platforms;android-35" "build-tools;34.0.0"
+      - name: Locate the runner's Android SDK tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          tools="$sdk/cmdline-tools/latest/bin"
+          if [[ -z "$sdk" || ! -x "$tools/sdkmanager" || ! -x "$tools/avdmanager" ]]; then
+            echo "::error::The runner's Android SDK command-line tools were not found."
+            exit 1
+          fi
+          printf 'ANDROID_HOME=%s\n' "$sdk" >> "$GITHUB_ENV"
+          printf '%s\n' "$tools" "$sdk/platform-tools" >> "$GITHUB_PATH"
+      - run: sdkmanager --install "platforms;android-35" "build-tools;34.0.0"
       - run: npm run apk:test
       - run: python3 scripts/verify-apk.py --tools 34.0.0
       - run: python3 scripts/verify-android-results.py
@@ -50,7 +62,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          sdkmanager "emulator" "system-images;android-35;google_apis;x86_64"
+          sdkmanager --install "emulator" "system-images;android-35;google_apis;x86_64"
           echo no | avdmanager create avd -n pandora_verify -k "system-images;android-35;google_apis;x86_64"
           "$ANDROID_HOME/emulator/emulator" -avd pandora_verify -no-window -no-audio -no-snapshot -gpu swiftshader_indirect -no-boot-anim &
           pid=$!
