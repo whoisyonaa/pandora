@@ -1,3 +1,5 @@
+import { reviewedCopy } from "../content/reviewedCopy";
+import { csvReviewCopy } from "../content/csvReview";
 import { ArchiveRestore, CheckCircle2, ChevronRight, Eye, EyeOff, FileUp, History, RefreshCw } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -178,7 +180,7 @@ function CsvReview({ text, doc, action, onClose, onBusy }: ReviewProps & { text:
       <span><b>{review}</b> На проверку</span>
       <span><b>{invalid}</b> С ошибками</span>
     </div>
-    <p className="dialog-body">Записи не заменяются. Чтобы сохранить обе версии, отметьте совпадение. Пропустим строк: {preview.rows.length - active.size}.</p>
+    <p className="dialog-body">{reviewedCopy.csvSkippedPrefix} {preview.rows.length - active.size}.</p>
     {changed && !busy && <div className="field-error" role="alert">Хранилище изменилось. Обновите сравнение и выберите строки заново.
       <Button onClick={() => { setSource(doc); reset(); }}>Обновить сравнение</Button>
     </div>}
@@ -208,6 +210,10 @@ function CsvReview({ text, doc, action, onClose, onBusy }: ReviewProps & { text:
         </label>
       ))}
     </div>}
+    <div className="reader-actions" role="group" aria-label={csvReviewCopy.fileSelectionGroup}>
+      <Button type="button" tone="ghost" disabled={busy} onClick={() => { show(null); setSelected(null); }}>Только новые</Button>
+      <Button type="button" tone="ghost" disabled={busy} onClick={() => { show(null); setSelected(new Set()); }}>Снять выбор</Button>
+    </div>
     <div className="mapping-grid">
       <label className="field"><span>Показать строки</span>
         <select value={view} disabled={busy} onChange={(e) => { setView(e.currentTarget.value); setPage(0); }}>
@@ -219,10 +225,6 @@ function CsvReview({ text, doc, action, onClose, onBusy }: ReviewProps & { text:
       </label>
       <TextField label="Название или номер строки" type="search" autoComplete="off" value={query} disabled={busy}
         onChange={(e) => { setQuery(e.currentTarget.value); setPage(0); }} />
-    </div>
-    <div className="reader-actions">
-      <Button type="button" tone="ghost" disabled={busy} onClick={() => { show(null); setSelected(null); }}>Только новые</Button>
-      <Button type="button" tone="ghost" disabled={busy} onClick={() => { show(null); setSelected(new Set()); }}>Снять выбор</Button>
     </div>
     <OutsideSelection count={scope.outside} disabled={busy || changed} keep={() => {
       setPage(0);
@@ -310,8 +312,8 @@ function ArchiveReview({ archive, file, action, onClose, onBusy }: ReviewProps &
   };
   const install = async () => {
     const result = await ask({
-      title: phase === "welcome" ? "Открыть как основное хранилище?" : "Восстановить основное хранилище?",
-      body: "Ещё раз введите пароль копии. Пароль сохранится, ключ шифрования будет новым. Синхронизацию и быстрый вход нужно настроить заново." +
+      title: phase === "welcome" ? "Открыть как основное хранилище?" : reviewedCopy.replacePrimaryVault,
+      body: reviewedCopy.restoreKeepsBackupPassword +
         (phase === "recover" ? " Текущий файл, если он есть, сохранится в резервных копиях." : ""),
       input: { label: "Мастер-пароль копии", secret: true },
       confirm: "Восстановить", danger: phase === "recover",
@@ -435,7 +437,7 @@ function Transfer({ onClose }: { onClose: () => void }) {
       const text = await read();
       const kind = detectImport(text);
       if (!doc && kind !== "v2") throw new Error("Для проверки нужна зашифрованная копия Pandora .pdv");
-      if (kind === "unknown") throw new Error("Не удалось распознать формат файла");
+      if (kind === "unknown") throw new Error(reviewedCopy.unknownImportType);
       setFile({ name, text, kind });
       setError("");
     } catch (err) { setError(errorText(err)); }
@@ -466,7 +468,7 @@ function Transfer({ onClose }: { onClose: () => void }) {
         <div className="review-result" ref={setAction} />
       </div>}>
     {!file && <div className="reader">
-      <p className="dialog-body">{doc ? "CSV, Pandora 0.x или .pdv. Прежде чем что-то сохранить, можно проверить каждую запись." : "Выберите файл .pdv. Для проверки понадобится пароль, действовавший в момент создания копии."}</p>
+      <p className="dialog-body">{doc ? reviewedCopy.reviewImportBeforeSaving : "Выберите файл .pdv. Для проверки понадобится пароль, действовавший в момент создания копии."}</p>
       <Button icon={<FileUp size={16} />} block busy={busy} onClick={() => input.current?.click()}>Выбрать файл</Button>
       <input ref={input} type="file" hidden accept={doc ? ".csv,.tsv,.pdv,.pandora,.json,text/csv,text/tab-separated-values,application/json,application/octet-stream" : ".pdv,application/octet-stream"}
         onChange={(e) => { const f = e.currentTarget.files?.[0]; e.currentTarget.value = ""; if (f) void choose(f.name, () => readImportFile(f), f.size); }} />

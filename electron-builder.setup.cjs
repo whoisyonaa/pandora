@@ -24,7 +24,8 @@ module.exports = {
     const archive = path.join(ctx.appOutDir, "resources", "app.asar");
     const paths = asar.listPackage(archive).map(name => name.replaceAll("\\", "/"));
     assert(paths.every(name => /^\/(?:dist(?:\/|$)|electron(?:\/|$)|package\.json$)/.test(name)));
-    assert(paths.includes("/electron/main.cjs") && paths.includes("/dist/index.html"));
+    assert(paths.includes("/electron/main.cjs") && paths.includes("/electron/network-policy.cjs") &&
+      paths.includes("/dist/index.html") && paths.includes("/dist/pandora-third-party.txt"));
     const p = JSON.parse(asar.extractFile(archive, "package.json"));
     assert(p.name === "pandora" && p.productName === "Pandora" && p.pandoraPreview === undefined);
   },

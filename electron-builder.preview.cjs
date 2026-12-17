@@ -20,7 +20,8 @@ module.exports = {
     const contents = asar.listPackage(archive).map(name => name.replaceAll("\\", "/"));
     if (contents.some(name => !/^\/(?:dist(?:\/|$)|electron(?:\/|$)|package\.json$)/.test(name)))
       throw new Error("Unexpected files in the desktop payload");
-    if (!contents.includes("/electron/main.cjs") || !contents.includes("/dist/index.html"))
+    if (!contents.includes("/electron/main.cjs") || !contents.includes("/electron/network-policy.cjs") ||
+        !contents.includes("/dist/index.html") || !contents.includes("/dist/pandora-third-party.txt"))
       throw new Error("Incomplete desktop payload");
   },
   electronVersion: require("./node_modules/electron/package.json").version,

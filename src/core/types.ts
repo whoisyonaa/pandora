@@ -85,14 +85,16 @@ export type VaultDoc = {
 };
 
 export type SplitPair = [original:string, copy:string];
-export type SplitReceipt = { pairs: SplitPair[]; digest: string };
+export type SplitReceipt = { pairs: SplitPair[]; digest: string; originals?: string[] };
 /** Full acknowledgement requires the exact original source and sent bytes.
  * Optional split proof can recognise individual unchanged rows only. */
 export type PendingPublish = { source: string; snapshot: string; split?: SplitReceipt };
 
 /** Existing 1.0 local files omit provider and are WebDAV. Local Server uses a bearer token, no username. */
 export type WebDavConfig = {
-  provider?: "webdav" | "local";
+  provider?: "webdav" | "local" | "koofr";
+  /** Device-local proof of safe conditional writes for this Koofr configuration. */
+  koofrProof?: string;
   baseline?: SyncBase;
   pendingPublish?: PendingPublish;
   lastRevision?: number;

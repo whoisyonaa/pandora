@@ -1,3 +1,4 @@
+import { reviewedCopy } from "../../content/reviewedCopy";
 import { CheckCircle2, Copy, Eye, EyeOff, Plus } from "lucide-react";
 import { useState } from "react";
 import { commitDoc, copySecret, errorText, toast } from "../../app/store";
@@ -51,7 +52,7 @@ export function CodeList({ entry, shown, setShown }: {
     setShown(null);
     const ok = await ask({
       title: "Код №" + (index + 1) + " использован?",
-      body: "Он больше не будет предлагаться. После синхронизации отметка появится и на других устройствах.",
+      body: reviewedCopy.markBackupCodeUsed,
       confirm: "Отметить использованным", cancel: "Отмена",
       run: () => commitDoc((doc) => markCodeUsed(doc, entry.id, code.id, deviceId())),
     });

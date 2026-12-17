@@ -1,3 +1,4 @@
+import { reviewedCopy } from "../../content/reviewedCopy";
 import { Fingerprint } from "lucide-react";
 import { useState } from "react";
 import { errorText, setBiometric, setPin, toast, useStore } from "../../app/store";
@@ -23,7 +24,7 @@ export function PinSetupSheet({ open, onClose, intro }: { open: boolean; onClose
     try {
       await setPin(pin);
       if (platform().supportsBiometrics && (bio || useStore.getState().unlockStatus?.biometric)) {
-        await setBiometric(bio).catch(() => toast(bio ? "Биометрию включить не удалось" : "Не удалось подтвердить отключение биометрии", "error"));
+        await setBiometric(bio).catch(() => toast(bio ? reviewedCopy.biometricEnableError : "Не удалось подтвердить отключение биометрии", "error"));
       }
       toast("Быстрый вход включён");
       onClose();
@@ -43,7 +44,7 @@ export function PinSetupSheet({ open, onClose, intro }: { open: boolean; onClose
         }}
       >
         <p className="dialog-body">{intro ?? "PIN открывает хранилище только на этом устройстве. После 5 ошибок он сбрасывается, и нужен мастер-пароль."}</p>
-        <PinInput label="PIN, от 4 до 12 цифр" hint="Лучше 6 и больше. После пяти ошибок понадобится мастер-пароль." autoFocus value={pin} disabled={busy} onChange={setPinValue} />
+        <PinInput label="PIN, от 4 до 12 цифр" hint={reviewedCopy.pinLengthHint} autoFocus value={pin} disabled={busy} onChange={setPinValue} />
         <PinInput label="Повторите PIN" value={again} disabled={busy} onChange={setAgain} error={error} />
         {platform().supportsBiometrics && <Switch checked={bio} disabled={busy} onChange={setBio} label="Вход по отпечатку или лицу" />}
         <div className="dialog-actions">
@@ -69,7 +70,7 @@ export function QuickUnlockOffer() {
       open
       onClose={() => useStore.setState({ offerQuickUnlock: false })}
       intro={renewing ?
-        "Обновите PIN для этой версии Pandora. После первого сохранения старый быстрый вход перестанет работать. Без нового PIN понадобится мастер-пароль." :
+        reviewedCopy.legacyPinMigration :
         "Чтобы не вводить мастер-пароль каждый раз, задайте PIN для этого устройства. Мастер-пароль понадобится, если PIN сбросится."}
     />
   );

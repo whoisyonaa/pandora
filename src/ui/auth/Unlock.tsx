@@ -1,3 +1,4 @@
+import { reviewedCopy } from "../../content/reviewedCopy";
 import { Delete, Fingerprint, KeyRound, Lock } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { errorText, nextAuthFrame, unlockWithBiometric, unlockWithPassword, unlockWithPin, useStore } from "../../app/store";
@@ -87,7 +88,7 @@ function PasswordForm() {
 }
 
 function attemptsText(n: number) {
-  return n <= 0 ? "PIN сброшен. Войдите по мастер-паролю" : `Неверный PIN. Осталось попыток: ${n}`;
+  return n <= 0 ? reviewedCopy.pinResetSignIn : `Неверный PIN. Осталось попыток: ${n}`;
 }
 
 function PinField({ attempts }: { attempts: number }) {

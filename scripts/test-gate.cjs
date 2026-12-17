@@ -19,6 +19,9 @@ const required = [
   "src/app/__tests__/requirements.test.ts",
   "src/app/__tests__/store.test.ts",
   "src/app/__tests__/sync.test.ts",
+  "src/app/__tests__/koofr.test.ts",
+  "src/app/__tests__/updates.test.ts",
+  "src/app/__tests__/parallel-receipts.test.ts",
   "src/core/__tests__/crypto.test.ts",
   "src/core/__tests__/derivation.test.ts",
   "src/core/__tests__/encoding.test.ts",
@@ -37,6 +40,8 @@ const required = [
   "src/ui/__tests__/Mobile.test.tsx",
   "src/ui/__tests__/Theme.test.ts",
   "src/ui/__tests__/VerifiedActions.test.tsx",
+  "src/ui/__tests__/KoofrSetup.test.tsx",
+  "src/ui/__tests__/PandoraConnections.test.tsx",
 ];
 const dav = "scripts/e2e/webdav.live.ts";
 const server = "scripts/e2e/sync.live.ts";

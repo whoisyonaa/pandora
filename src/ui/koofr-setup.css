@@ -1,0 +1,14 @@
+.koofr-setup, .koofr-setup form, .koofr-guide, .koofr-consent {
+  display: grid;
+  min-width: 0;
+  gap: .8rem;
+}
+.koofr-setup p, .koofr-guide ol { margin: 0; }
+.koofr-guide { border-bottom: 1px solid var(--line); padding-bottom: .8rem; }
+.koofr-guide .btn { justify-self: start; }
+.koofr-guide ol { padding-inline-start: 1.3rem; }
+.koofr-guide li + li { margin-top: .45rem; }
+.koofr-setup .btn { min-height: 44px; }
+.koofr-info:empty { display: none; }
+.koofr-error { color: var(--danger, inherit); overflow-wrap: anywhere; }
+.koofr-footer { justify-content: flex-end; }

@@ -31,7 +31,7 @@ describe("Bounded vault lists", () => {
     expect(labels()).toEqual(["2/2", "1/2"]);
     expect(list.innerHTML).not.toMatch(/qa-secret|qa-private-note/);
     expect(screen.getAllByText("Atlas")).toHaveLength(3);
-    fireEvent.click(screen.getByLabelText(/Похожие записи: 2 из 2/));
+    fireEvent.click(screen.getByLabelText(/Похожие записи в этом списке: 2 из 2, по дате создания/));
     expect(open).toHaveBeenCalledWith(copy);
     rerender(<EntryList entries={[old, copy]} selectedId={null} onOpen={open} scope="oldest" />);
     expect(labels()).toEqual(["1/2", "2/2"]);
@@ -44,8 +44,8 @@ describe("Bounded vault lists", () => {
     const sibling = { ...original, url: "https://qa.test/two", id: "b" };
     const other = { ...original, url: "https://other.test", id: "c" };
     render(<EntryList entries={[sibling, other, original]} selectedId={null} onOpen={vi.fn()} />);
-    expect(screen.getByLabelText(/Похожие записи: 1 из 2/).closest("li")).toHaveAttribute("id", "entry-a");
-    expect(screen.getByLabelText(/Похожие записи: 2 из 2/).closest("li")).toHaveAttribute("id", "entry-b");
+    expect(screen.getByLabelText(/Похожие записи в этом списке: 1 из 2, по дате создания/).closest("li")).toHaveAttribute("id", "entry-a");
+    expect(screen.getByLabelText(/Похожие записи в этом списке: 2 из 2, по дате создания/).closest("li")).toHaveAttribute("id", "entry-b");
     expect(screen.getAllByText("qa.test")).toHaveLength(2);
   });
 

@@ -1,3 +1,4 @@
+import { reviewedCopy } from "../../content/reviewedCopy";
 import { Check, Folder, FolderPlus, Inbox } from "lucide-react";
 import { useMemo, useState } from "react";
 import { create } from "zustand";
@@ -81,7 +82,7 @@ function Tree({ pending }: { pending: Pending }) {
         ))}
         {!!query && !visible.length && <p className="fine-print" role="status">Такой папки нет</p>}
         <button className="pick-item is-new" onClick={async () => { const id = await newFolder(); if (id) done(id); }}>
-          <FolderPlus size={18} /><span>Новая папка</span>
+          <FolderPlus size={18} /><span>{reviewedCopy.createFolderAction}</span>
         </button>
       </div>
     </Sheet>

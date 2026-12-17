@@ -1,3 +1,4 @@
+import { reviewedCopy } from "../content/reviewedCopy";
 import { useEffect, useRef, useState } from "react";
 import { useTransientSelection } from "./hooks";
 import { ChevronLeft, ChevronRight, Eye, EyeOff } from "lucide-react";
@@ -24,7 +25,7 @@ const done = (row: Conflict, choice: Resolution | undefined) =>
   !!choice && (choice.keepBoth || row.fields.every((field) => !!choice.take[field]));
 
 export function ConflictReview() {
-  const pending = useStore((s) => s.conflicts);
+  const pending = useStore(s => s.conflicts);
   const sync = useStore((s) => s.sync);
   const [choices, setChoices] = useState<Map<string, Resolution>>(new Map());
   const [page, setPage] = useState(0);
@@ -62,9 +63,9 @@ export function ConflictReview() {
     if (!ready || busy) return;
     setRevealed(null);
     setPassword("");
-    await resolveSync(Array.from(choices.values()), password || undefined);
+    await resolveSync(Array.from(choices.values()), password || undefined, pending);
   };
-  return <Sheet open busy={busy} title="Сравните изменения" size="large" onClose={() => dismissConflicts()}
+  return <Sheet open busy={busy} title="Сравните изменения" size="large" onClose={() => dismissConflicts(pending)}
     footer={<div className="conflict-footer">
       {count > 1 && <nav className="reader-pages" aria-label="Спорные записи">
         <IconButton label="Предыдущая запись" disabled={busy || !page} onClick={() => go(page - 1)}><ChevronLeft size={18} /></IconButton>
@@ -72,7 +73,7 @@ export function ConflictReview() {
         <IconButton label="Следующая запись" disabled={busy || page + 1 >= count} onClick={() => go(page + 1)}><ChevronRight size={18} /></IconButton>
       </nav>}
       <div className="reader-actions">
-        <Button tone="ghost" disabled={busy} onClick={dismissConflicts}>Решить позже</Button>
+        <Button tone="ghost" disabled={busy} onClick={() => dismissConflicts(pending)}>Решить позже</Button>
         <Button tone="primary" disabled={!ready} busy={busy} onClick={() => void save()}>Применить выбор</Button>
       </div>
     </div>}>
@@ -104,7 +105,7 @@ export function ConflictReview() {
       {unresolved !== -1 && done(row, choice) &&
         <Button disabled={busy} onClick={() => go(unresolved)}>К нерешённой записи №{unresolved + 1}</Button>}
       {complete && pending.requiresPassword &&
-        <SecretField disabled={busy} label="Повторите мастер-пароль копии" autoComplete="off" value={password} onChange={(e) => setPassword(e.target.value)} />}
+        <SecretField disabled={busy} label={reviewedCopy.repeatVaultCopyPassword} autoComplete="off" value={password} onChange={(e) => setPassword(e.target.value)} />}
       {sync.status === "error" && sync.message !== "Есть параллельные изменения" && <p role="alert" className="field-error">{sync.message}</p>}
     </div>
   </Sheet>;

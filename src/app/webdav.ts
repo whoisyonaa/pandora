@@ -1,7 +1,9 @@
+import { reviewedCopy } from "../content/reviewedCopy";
 import { toBase64, utf8 } from "../core/bytes";
 import { MAX_VAULT_BYTES } from "../core/crypto";
 import type { WebDavConfig } from "../core/types";
 import type { HttpResponse, Platform } from "../platform/types";
+import { hasKoofrWriteProof, validateKoofrDestination } from "./koofr";
 
 export class SyncError extends Error {
   constructor(message: string, readonly status?: number, readonly retryAfterMs = 0) {
@@ -9,6 +11,8 @@ export class SyncError extends Error {
     this.name = "SyncError";
   }
 }
+
+export class SyncProtocolError extends SyncError {}
 
 /** Accept a delta or a bounded HTTP date, never echo an untrusted response.
  * Longer pauses do not fit an unlocked session and require a manual check. */
@@ -57,6 +61,11 @@ export function normalizeWebDav(value: string) {
 
 export function validateWebDav(cfg: ProviderInput): string | null {
   try {
+    if (cfg.provider === "koofr") {
+      try { validateKoofrDestination(cfg); }
+      catch { return "Проверьте почту, пароль приложения и папку Koofr"; }
+      return null;
+    }
     if (cfg.provider === "local") {
       normalizeServer(cfg.url);
       if (!/^[A-Za-z0-9._~+/=-]{16,2000}$/.test(cfg.password)) return "Укажите токен устройства без пробелов";
@@ -113,6 +122,7 @@ export function createWebDav(platform: Platform, cfg: WebDavConfig, check: () =>
 
   async function call(method: "GET" | "PUT", path: string, extra: Record<string, string> = {}, body?: string): Promise<HttpResponse> {
     check();
+    if (cfg.provider === "koofr" && path !== cfg.remotePath) throw new SyncError("Koofr: недопустимый путь");
     if (local && path !== LOCAL_PATH) throw new SyncError("Неверный путь снимка");
     const url = fileUrl(base, path);
     let res: HttpResponse;
@@ -134,7 +144,7 @@ export function createWebDav(platform: Platform, cfg: WebDavConfig, check: () =>
       throw new SyncError("Сервер временно недоступен. Повторим позже", res.status, retryAfter(res.headers["retry-after"]));
     }
     if (local && res.headers["x-pandora-protocol"] !== "1") {
-      throw new SyncError("Сервер не подтвердил протокол Pandora 1. Проверьте адрес");
+      throw new SyncProtocolError("Сервер не подтвердил протокол Pandora 1. Проверьте адрес");
     }
     return res;
   }
@@ -161,8 +171,10 @@ export function createWebDav(platform: Platform, cfg: WebDavConfig, check: () =>
       return "unchanged" as const;
     },
     async put(path: string, text: string, etag: string | null, expectNew: boolean): Promise<RemoteMeta | null> {
+      if (cfg.provider === "koofr" && !await hasKoofrWriteProof(cfg))
+        throw new SyncError("Koofr: сначала проверьте безопасную запись в настройках");
       if (!expectNew && !strongEtag(etag)) {
-        throw new SyncError("Сервер не поддерживает сильный ETag. Перезапись без проверки версии запрещена");
+        throw new SyncError(reviewedCopy.webDavRequiresStrongVersion);
       }
       if (text.length > MAX_VAULT_BYTES) throw new SyncError("Снимок превышает 64 МиБ");
       const cond: Record<string, string> = expectNew ? { "If-None-Match": "*" } : { "If-Match": etag! };
@@ -196,5 +208,5 @@ export async function checkLocalProtocol(io: Platform, url: string, check: () =>
       if (health.status === "ok" && health.protocol === 1) return;
     } catch { /* Use one stable error, never display a remote page or exception. */ }
   }
-  throw new SyncError("Сервер не подтвердил протокол Pandora 1. Проверьте адрес и /healthz. Токен не отправлен");
+  throw new SyncError(reviewedCopy.localProtocolUnconfirmed);
 }

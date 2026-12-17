@@ -1,3 +1,4 @@
+import { reviewedCopy } from "../content/reviewedCopy";
 import { Copy, ListFilter, RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
 import { commitDoc, copySecret, errorText, toast, useStore } from "../app/store";
@@ -213,7 +214,7 @@ function GeneratorBody({ host, remember, onUse }: { host: string; remember: bool
           }} />
           {!!host && <div className="reader-actions">
             {stored && <Button type="button" tone="ghost" disabled={busy || conflict} onClick={() => void persist(true)}>Удалить правило</Button>}
-            <Button type="button" disabled={invalidInput || busy || conflict} onClick={() => void persist()}>{invalid && !edited ? "Заменить исходными настройками" : stored ? "Обновить правило" : "Запомнить правило"}</Button>
+            <Button type="button" disabled={invalidInput || busy || conflict} onClick={() => void persist()}>{invalid && !edited ? reviewedCopy.restoreGeneratorDefaults : stored ? "Обновить правило" : "Запомнить правило"}</Button>
           </div>}
           {error && <p className="field-error" role="alert">{error}</p>}
         </div>

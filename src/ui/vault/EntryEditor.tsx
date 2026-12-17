@@ -1,3 +1,4 @@
+import { reviewedCopy } from "../../content/reviewedCopy";
 import { NO_FOLDERS } from "../shared";
 import { Folder, ImagePlus, Inbox, Sparkles, Star, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -331,7 +332,7 @@ export function EntryEditor() {
               }}>{unavailable ? "Повторить загрузку иконки" : "Получить иконку"}</button>}
             {!!platform().fetchIcon && !autoIcons && !!iconHost && !draft.icon &&
               <button type="button" className="link-btn icon-opt-in" onClick={async () => {
-                const ok = await ask({ title: "Загружать иконки сайтов?", body: "Pandora обратится к самому сайту по HTTPS, без логина, пароля, пути и параметров. Сайт увидит ваш IP. Это можно выключить в настройках.", confirm: "Включить" });
+                const ok = await ask({ title: "Загружать иконки сайтов?", body: reviewedCopy.siteIconPrivacy, confirm: "Включить" });
                 if (ok === null || !formRef.current) return;
                 try {
                   updateLocal((local) => ({ ...local, security: { ...local.security, autoIcons: true } }));

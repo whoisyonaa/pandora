@@ -17,6 +17,7 @@ type NativePlugin = {
   setSecureScreen(o: { enabled: boolean }): Promise<void>;
   copySecret(o: { text: string; clearAfterMs: number }): Promise<void>;
   appVersion(): Promise<{ version: string }>;
+  openProjectLink(o: { url: string }): Promise<void>;
 };
 
 const Export = registerPlugin<{
@@ -71,7 +72,11 @@ export async function androidPlatform(): Promise<Platform> {
       chooseExport: (name) => Export.choose({ name }),
       finishExport: (ticket, text) => Export.finish(text === null ? { ticket, cancel: true } : { ticket, text }),
     }, name, prepare),
-    openExternal: (url) => void window.open(url, "_blank", "noopener,noreferrer"),
+    openExternal: (url) => {
+      if (url === "https://app.koofr.net/" || /^https:\/\/github\.com\/whoisyonaa\/pandora(?:$|\/releases(?:$|\/tag\/))/.test(url)) {
+        void Native.openProjectLink({ url }).catch(() => undefined);
+      } else void window.open(url, "_blank", "noopener,noreferrer");
+    },
     onSystemLock: () => () => undefined,
     onAppState(cb) {
       const h = App.addListener("appStateChange", (s) => cb(s.isActive));

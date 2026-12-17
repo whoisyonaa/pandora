@@ -1,7 +1,7 @@
 export type PlatformKind = "electron" | "android" | "web";
 
 export type HttpRequest = {
-  method: "GET" | "PUT" | "HEAD" | "PROPFIND" | "MKCOL";
+  method: "GET" | "PUT" | "HEAD" | "PROPFIND" | "MKCOL" | "DELETE";
   url: string;
   headers: Record<string, string>;
   body?: string;

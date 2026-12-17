@@ -1,3 +1,4 @@
+import { reviewedCopy } from "../content/reviewedCopy";
 export type Strength = {
   score: 0 | 1 | 2 | 3 | 4;
   bits: number;
@@ -48,7 +49,7 @@ function penalties(pw: string): { factor: number; hint: string | null } {
   return { factor, hint };
 }
 
-const LABELS = ["Очень слабый", "Слабый", "Средний", "Надёжный", "Очень надёжный"] as const;
+const LABELS = ["Очень слабый", "Слабый", "Средний", "Надёжный", reviewedCopy.veryHighStrength] as const;
 
 export function estimateStrength(pw: string): Strength {
   if (!pw) return { score: 0, bits: 0, label: "Нет пароля", hint: null };

@@ -1,50 +1,103 @@
-<p align="center"><img src="docs/assets/pandora-logo.png" width="88" alt="Pandora logo"></p>
+![Pandora — менеджер паролей для Windows и Android](docs/demo/pandora-banner.png)
 
-# Pandora
+**Pandora** — локальный менеджер паролей для Windows и Android. Пароли, логины, сайты, заметки и резервные коды лежат в зашифрованном хранилище. Работает без аккаунта и интернета. Большая часть интерфейса на русском. Некоторые настройки могут отображаться на английском.
 
-A local-first password manager for Windows and Android. Use it offline, or sync your encrypted vault with WebDAV or your own Pandora Local Server. Neither sync service receives your master password or decrypted entries.
+## Скачать Pandora 1.1.2
 
-## Downloads
-
-Choose the matching file from [GitHub Releases](https://github.com/whoisyonaa/pandora/releases). The v1.1.1 distribution includes different platform versions on purpose:
-
-| Platform | File | What to expect |
+| Устройство | Скачать | Как установить |
 | --- | --- | --- |
-| Windows x64 | `Pandora-Setup-1.1.0.exe` | Install once, then open Pandora from the Start menu. This is not the portable build. The installer has no Authenticode signature. |
-| Android | `Pandora-Android-1.1.1.apk` | Original Pandora app ID and release signer, with the corrected launcher, splash and sign-in branding. |
-| Local Server | `Pandora-Local-Server-1.0.0.zip` | Standalone server. Node.js 24.14+ with `node:sqlite`; no npm packages required. |
+| Windows x64 | **[Установщик EXE](https://github.com/whoisyonaa/pandora/releases/download/v1.1.2/Pandora-Setup-1.1.2.exe)** | Запустите файл и следуйте подсказкам. Затем откройте Pandora из меню «Пуск». |
+| Android | **[Приложение APK](https://github.com/whoisyonaa/pandora/releases/download/v1.1.2/Pandora-Android-1.1.2.apk)** | Откройте файл на телефоне и подтвердите установку. |
 
-Verify a download against the release's `SHA256SUMS.txt`. **Before updating, save an encrypted backup and make sure you know your master password. Do not uninstall the previous Android app to get around a signature mismatch.** A newer Android WebView is required; see the [release verification notes](docs/RELEASE-1.1.md).
+[Что изменилось](https://github.com/whoisyonaa/pandora/releases/tag/v1.1.2) · [Контрольные суммы SHA-256](https://github.com/whoisyonaa/pandora/releases/download/v1.1.2/SHA256SUMS.txt)
 
-## See it in use
+Установщик Windows не подписан Authenticode. APK подписан прежним ключом. **Если обновляете Pandora, сначала сохраните зашифрованную копию** по [инструкции ниже](#backup). Если Android отклоняет обновление, не удаляйте старое приложение.
 
-The screens below come from test runs with fictional entries. The app UI shown is in Russian.
+## Основное за минуту
 
-| Windows vault | Android launcher |
-| --- | --- |
-| [![Windows vault with a masked password and recovery codes](docs/demo/windows-vault.png)](docs/demo/windows-vault.png) | [![Pandora launcher icon before and after the Android branding fix](docs/demo/android-launcher-comparison.png)](docs/demo/android-launcher-comparison.png) |
-| Search, folders, tags, favourites and one-time recovery codes. | Android 1.1.0, then 1.1.1 on a light and a dark AOSP launcher. |
+Pandora хранит записи в одном зашифрованном хранилище. Внутри есть поиск, избранное, папки, теги и подборки. Встроенный генератор создаёт пароли. Проверка повторов помогает найти одинаковые пароли. Синхронизация необязательна. Без неё всё остаётся на устройстве.
 
-- [Review a CSV before importing](docs/demo/windows-import.png), or [restore selected records from an encrypted backup](docs/demo/windows-selective-restore.png) without replacing the current vault.
-- [Resolve conflicting sync changes field by field](docs/demo/windows-merge.png). Independent edits can merge automatically; known one-time recovery-code usage is synced.
-- [Save a smart collection](docs/demo/windows-smart-collections.png) without moving records. The password generator can remember rules for individual sites.
-- [See the Android vault layout](docs/demo/android-preview-vault.png) from an earlier Preview run. Android also has system Autofill without an intermediate clipboard copy and optional device-local PIN unlock.
+> [!IMPORTANT]
+> **Мастер-пароль нельзя сбросить.** PIN упрощает вход на одном устройстве. Для восстановления из копии понадобится мастер-пароль. Сохраните его в надёжном месте.
 
-## Self-hosted sync
+[![Хранилище Pandora в Windows](docs/demo/windows-vault.png)](docs/demo/windows-vault.png)
 
-Keep a vault entirely offline, connect an existing compatible WebDAV directory, or run [Pandora Local Server](pandora-local-server/README.md). The local server stores encrypted snapshots and revision metadata. It checks versions before accepting writes and handles one token per device. Use trusted HTTPS for clients; the default HTTP listener is for loopback checks only.
+## Создать хранилище и первую запись
 
-## Build and verification
+1. Запустите Pandora и создайте хранилище. Придумайте мастер-пароль и запомните его.
+2. На компьютере нажмите **Новая запись**, на телефоне — **+**.
+3. Укажите название, сайт, логин и пароль.
+4. Нажмите **Сохранить** на компьютере или **Готово** на телефоне.
 
-From a clean checkout:
+Чтобы скопировать логин или пароль, откройте запись и нажмите значок рядом с нужным полем.
 
-```sh
-npm ci --ignore-scripts
-npm run check
-npm run test:live
-node --test pandora-local-server/test/server.test.mjs
-```
+## Найти запись и навести порядок
 
-See the [engineering build guide](docs/BUILD.md), [migration and recovery guide](docs/MIGRATION.md), and [tested platforms and limits](docs/RELEASE-1.1.md). Tests use synthetic vaults, a private emulator and loopback servers. Pandora has not had an independent security audit.
+1. Введите запрос в поиск и откройте нужную запись.
+2. Добавьте важное в избранное.
+3. Разложите записи по папкам и тегам.
+4. Соберите в подборку, например, рабочие аккаунты. Новые записи, которые подходят под её условия, появятся там автоматически и останутся в своих папках.
+5. Создайте пароль в генераторе и сохраните его в записи.
+6. Откройте **Проверка паролей** и просмотрите найденные совпадения.
 
-Pandora and Local Server are marked **UNLICENSED**. Third-party components keep their own licenses.
+<details>
+<summary>Посмотреть, как устроены подборки</summary>
+
+[![Подборки Pandora в Windows](docs/demo/windows-smart-collections.png)](docs/demo/windows-smart-collections.png)
+
+</details>
+
+## Android и автозаполнение
+
+1. В Pandora откройте **Настройки → Автозаполнение → Включить в Android**.
+2. В системном окне выберите Pandora.
+3. Вернитесь в Pandora, нажмите **Связать приложение** и выберите нужную запись для приложения.
+
+Автозаполнение работает в выбранных приложениях. Веб-формы в браузере не поддерживаются.
+
+[![Адаптивный интерфейс Pandora на узком экране](docs/demo/mobile.png)](docs/demo/mobile.png)
+
+*Светлая и тёмная темы на узком экране. Все записи на иллюстрациях вымышлены.*
+
+<a id="backup"></a>
+## Как сохранить и проверить копию
+
+1. Откройте **Настройки → Импорт и экспорт**.
+2. В строке **Зашифрованная копия** нажмите **Сохранить**. Сохраните файл `.pdv` отдельно от устройства.
+3. На стартовом экране Pandora выберите **Проверить копию .pdv**. Откройте файл и введите мастер-пароль, который действовал при создании копии. Проверьте, что видите свои записи.
+
+Для переноса отдельных записей откройте **Настройки → Импорт и экспорт → Проверить и импортировать**. Выберите файл и отметьте нужные строки.
+
+> [!WARNING]
+> **CSV не шифруется.** Любой, у кого есть этот файл, сможет прочитать пароли. Для резервной копии используйте `.pdv`.
+
+<details>
+<summary>Посмотреть проверку записей перед импортом</summary>
+
+[![Импорт и проверка записей в Windows](docs/demo/windows-import.png)](docs/demo/windows-import.png)
+
+</details>
+
+## Синхронизация Windows и Android
+
+Если хотите видеть одни и те же записи на компьютере и телефоне, подключите оба устройства к одной папке. Koofr хранит зашифрованную копию. Для работы на одном устройстве этот шаг можно пропустить.
+
+1. Откройте **Настройки → Синхронизация → Koofr**.
+2. Создайте в Koofr одну общую папку `Pandora`.
+3. В Koofr откройте **Preferences → Password → App passwords** и создайте отдельный пароль приложения для каждого устройства.
+4. В Pandora укажите папку, почту Koofr и пароль приложения. Нажмите **Проверить подключение**.
+5. Нажмите **Проверить безопасную запись**. Pandora создаст маленький пробный файл без ваших записей и попробует его удалить.
+6. Нажмите **Подключить** и дождитесь первой синхронизации.
+7. Повторите настройку на втором устройстве с той же папкой и его собственным паролем приложения. Если появится запрос мастер-пароля первой копии, введите его в Pandora.
+
+Если проверка безопасной записи не пройдена, Pandora не отправит хранилище в Koofr. Если сервис не подходит, выберите **Другой сервер → WebDAV** или [Pandora Local Server](pandora-local-server/README.md).
+
+Если одно поле изменили на обоих устройствах, Pandora предложит сравнить версии. Выберите, например, какой логин оставить. Если нужны оба варианта, сохраните обе записи.
+
+[![Слияние изменений хранилища в Windows](docs/demo/windows-merge.png)](docs/demo/windows-merge.png)
+
+Проверить, вышла ли новая версия, можно в **Настройки → О приложении → Проверить обновления**.
+
+---
+
+[Yona](https://github.com/whoisyonaa) · @whoisyona · [Сборка и проверка проекта](docs/BUILD.md)

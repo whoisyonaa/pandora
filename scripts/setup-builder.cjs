@@ -13,6 +13,7 @@ async function main() {
   assert(process.platform === "win32" && process.arch === "x64");
   const root = fs.realpathSync(path.join(__dirname, ".."));
   const release = path.join(root, "release");
+  if (!fs.existsSync(release) && !qa) fs.mkdirSync(release);
   assert.equal(fs.realpathSync(release), release);
   const out = path.join(release, "update");
   if (!fs.existsSync(out)) fs.mkdirSync(out);

@@ -1,3 +1,4 @@
+import { reviewedCopy } from "../content/reviewedCopy";
 import { CollectionControl, useFilterFeedback } from "./Collections";
 import { CollectionShelf } from "./CollectionShelf";
 import { ChevronRight, Cloud, CloudOff, Folder, FolderPlus, Inbox, KeyRound, Lock, Plus, Search, Settings as SettingsIcon, ShieldCheck, Sparkles, Star, Trash2 } from "lucide-react";
@@ -263,7 +264,7 @@ function Sidebar({ onNew }: { onNew: () => void }) {
           title={sync.message ?? undefined}
         >
           {sync.status === "off" ? <CloudOff size={15} /> : <Cloud size={15} />}
-          <span>{sync.status === "off" ? "Синхронизация выкл." : sync.status === "running" ? "Синхронизация…" : sync.status === "error" ? "Ошибка синхронизации" : waiting ? "Есть изменения" : lastSync ? `Синхронизировано ${ago(lastSync)}` : "Нет синхронизаций"}</span>
+          <span>{sync.status === "off" ? reviewedCopy.serverSyncOff : sync.status === "running" ? "Синхронизация…" : sync.status === "error" ? "Ошибка синхронизации" : waiting ? "Есть изменения" : lastSync ? `Синхронизировано ${ago(lastSync)}` : "Нет синхронизаций"}</span>
         </button>
         <div className="sidebar-foot-row">
           <NavItem icon={<SettingsIcon size={16} />} label="Настройки" active={tab === "settings"} onClick={() => void navigate(() => useStore.setState({ tab: "settings" }))} />

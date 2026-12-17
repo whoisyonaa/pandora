@@ -1,3 +1,4 @@
+import { reviewedCopy } from "../content/reviewedCopy";
 import { flushSaves, hasPendingSave, toast, useStore } from "../app/store";
 import { platform } from "../platform";
 import { ask, dialogOpen } from "./dialogs";
@@ -22,7 +23,7 @@ export function guardDesktopExit() {
   async function resolveClose(request: number, failed: boolean) {
     if (dialogOpen()) return;
     if (failed) {
-      const ok = await ask({ title: "Изменения не записаны", body: "Последние правки и открытый черновик будут потеряны.",
+      const ok = await ask({ title: "Изменения не записаны", body: reviewedCopy.exitUnsaved,
         confirm: "Выйти без сохранения", cancel: "Остаться", danger: true });
       if (ok === null) return;
     } else {

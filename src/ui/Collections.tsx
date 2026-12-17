@@ -1,3 +1,4 @@
+import { reviewedCopy } from "../content/reviewedCopy";
 import { Folder, ListFilter, Plus, Trash2 } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import { MAX_COLLECTION_PINS } from "../core/collectionPins";
@@ -105,7 +106,7 @@ function CollectionEditor({ onClose }: { onClose: () => void }) {
   const leave = async (next: () => void) => {
     if (running.current) return;
     if ((!unchanged(source, draft) || initialPinned !== pinned) && await ask({
-      title: "Не сохранять изменения подборки?", confirm: "Не сохранять", cancel: "Продолжить", danger: true,
+      title: reviewedCopy.discardCollection, confirm: "Не сохранять", cancel: "Продолжить", danger: true,
     }) === null) return;
     if (useStore.getState().session && !running.current) next();
   };
@@ -147,7 +148,7 @@ function CollectionEditor({ onClose }: { onClose: () => void }) {
       void leave(() => load(item ?? blank()));
     }}/>}
     <form className="dialog-form" onSubmit={(e) => { e.preventDefault(); void save(); }}>
-      <p className="dialog-body">Подборка обновляется сама. Записи остаются в своих папках.</p>
+      <p className="dialog-body">{reviewedCopy.automaticCollection}</p>
       {rows.length > 12 ? <Button disabled={busy} onClick={() => setPicker(true)}>Сменить подборку</Button> : !!list.length && <label className="field">Подборка
         <select value={source.id ?? ""} disabled={busy} onChange={(e) => {
           const item = list.find(c => c.id === e.target.value);

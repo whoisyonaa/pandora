@@ -82,16 +82,9 @@ export const docSchema = z.object({
   usage: z.record(id, z.object({ count: z.number().int().nonnegative(), lastUsedAt: iso.nullable() })),
 });
 
-export const localSchema = z.object({
-  collectionPins: z.array(id).max(MAX_COLLECTION_PINS).optional(),
-  autofill: z.array(z.object({
-    packageName: z.string().max(255).regex(/^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$/),
-    signer: z.string().max(519).regex(/^[a-f0-9]{64}(:[a-f0-9]{64}){0,7}$/),
-    entryId: id,
-  })).max(4096).optional(),
-  webdav: z
-    .object({
-      provider: z.enum(["webdav", "local"]).optional(),
+const webdavSchema = z.object({
+      provider: z.enum(["webdav", "local", "koofr"]).optional(),
+      koofrProof: z.string().regex(/^[a-f0-9]{64}$/).optional(),
       baseline: z.array(z.object({ id, hashes: z.array(z.string().max(64)).max(30) })).max(100_000).optional(),
       pendingPublish: z.object({
         source: z.string().regex(/^[a-f0-9]{64}$/),
@@ -99,6 +92,7 @@ export const localSchema = z.object({
         split: z.object({
           pairs: z.array(z.tuple([id, id])).min(1).max(MAX_SPLIT_PAIRS),
           digest: z.string().regex(/^[a-f0-9]{64}$/),
+          originals: z.array(z.string().regex(/^[a-f0-9]{64}$/)).min(1).max(MAX_SPLIT_PAIRS).optional(),
         }).optional(),
       }).optional(),
       lastRevision: z.number().int().positive().safe().optional(),
@@ -113,8 +107,16 @@ export const localSchema = z.object({
       legacyMerged: z.boolean(),
       lastSyncAt: iso.nullable(),
       lastEtag: z.string().max(500).nullable(),
-    })
-    .nullable(),
+});
+
+export const localSchema = z.object({
+  collectionPins: z.array(id).max(MAX_COLLECTION_PINS).optional(),
+  autofill: z.array(z.object({
+    packageName: z.string().max(255).regex(/^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$/),
+    signer: z.string().max(519).regex(/^[a-f0-9]{64}(:[a-f0-9]{64}){0,7}$/),
+    entryId: id,
+  })).max(4096).optional(),
+  webdav: webdavSchema.nullable(),
   security: z.object({
     autoLockMinutes: z.number().int().min(1).max(240),
     lockOnBackground: z.boolean(),

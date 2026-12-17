@@ -2,8 +2,10 @@ package com.pandora.passwords;
 
 import android.app.Activity;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -497,6 +499,20 @@ public class PandoraNativePlugin extends Plugin {
   }
 
   @Override protected void handleOnResume() { OwnedClipboard.onResume(); }
+
+  @PluginMethod
+  public void openProjectLink(PluginCall call) {
+    String url = call.getString("url");
+    if (!ProviderPolicy.isProjectLink(url)) { call.reject("Адрес не поддерживается"); return; }
+    main.post(() -> {
+      try {
+        Intent open = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+        open.addCategory(Intent.CATEGORY_BROWSABLE);
+        getActivity().startActivity(open);
+        call.resolve();
+      } catch (RuntimeException ignored) { call.reject("Не удалось открыть браузер"); }
+    });
+  }
 
   @PluginMethod
   public void appVersion(PluginCall call) {

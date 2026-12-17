@@ -5,7 +5,7 @@ const versionArg = (process.argv || []).find((a) => a.startsWith("--pandora-vers
 const invoke = (channel, ...args) => ipcRenderer.invoke(channel, ...args);
 
 contextBridge.exposeInMainWorld("pandora", {
-  version: versionArg ? versionArg.slice("--pandora-version=".length) : "1.1.0",
+  version: versionArg ? versionArg.slice("--pandora-version=".length) : "1.1.2",
   vault: {
     read: () => invoke("vault:read"),
     write: (text, preserveCurrent, expected) => invoke("vault:write", text, preserveCurrent === true, expected),

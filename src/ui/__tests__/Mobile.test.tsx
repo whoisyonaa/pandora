@@ -846,6 +846,7 @@ describe("Active mobile UI and desktop parity", () => {
         : { status: 404, body: "", headers: { "x-pandora-protocol": "1" } };
     };
     click("Настройки");
+    fireEvent.click(screen.getByRole("button", { name: /другой сервер|other server/i }));
     fireEvent.click(screen.getByRole("radio", { name: "Локальный сервер" }));
     type("Адрес сервера", "host.test:9443");
     type("Токен устройства", "synthetic-device-token");

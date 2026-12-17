@@ -9,7 +9,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 const root = fs.realpathSync(path.resolve(fileURLToPath(new URL(".", import.meta.url)), ".."));
 const source = path.join(root, "public/pandora-mark.svg");
-const svg = fs.readFileSync(source, "utf8");
+const svg = fs.readFileSync(source, "utf8").replaceAll("\r\n", "\n");
 assert.equal(crypto.createHash("sha256").update(svg).digest("hex"),
   "5f4ab844501df2af459a6e21481b4448c7a1febf5dde9c58c472aed0b6115e76",
   "The logo changed; confirm the historical geometry before regenerating");

@@ -366,7 +366,16 @@ public final class IdentityTest {
   private void syncLoopback(ActivityScenario<MainActivity> app, FixtureTls tls) throws Exception {
     drive(app, """
       await press("sync-tab", "Настройки", ".tabbar");
-      await press("provider", "Локальный сервер");
+      const config = await wait("sync-provider-menu", () => {
+        if (visible(document.querySelector(".settings-sync"))) return {alreadyOpen: true};
+        return [...document.querySelectorAll(".settings button")].find(b =>
+          visible(b) && ["Другой сервер", "Other server"].includes(b.textContent.trim()));
+      });
+      if (!config.alreadyOpen) {
+        config.scrollIntoView({block: "nearest"});
+        config.click();
+      }
+      await press("provider", "Локальный сервер", ".settings-sync");
       await fill("address", "Адрес сервера", "10.0.2.2:QA_PORT");
       await fill("token", "Токен устройства", "QA_TOKEN");
       await press("probe", "Проверить связь");

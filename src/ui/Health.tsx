@@ -1,3 +1,4 @@
+import { reviewedCopy } from "../content/reviewedCopy";
 import { NO_ENTRIES } from "./shared";
 import { AlertTriangle, Clock, Copy as CopyIcon, Globe, ShieldCheck } from "lucide-react";
 import { useMemo, useState, type ReactNode } from "react";
@@ -31,7 +32,7 @@ export function Health({ onOpen }: Open) {
     {
       id: "reused", title: "Повторяются", icon: <CopyIcon size={18} />,
       count: report.reused.reduce((n, g) => n + g.length, 0),
-      text: "Один пароль на нескольких сайтах. Лучше сделать их разными.",
+      text: reviewedCopy.reusedPasswords,
     },
     {
       id: "weak", title: "Слабые", icon: <AlertTriangle size={18} />, count: report.weak.length,

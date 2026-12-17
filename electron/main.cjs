@@ -19,6 +19,7 @@ const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 
 const { fetchIcon } = require("./favicon.cjs");
+const { RELEASE_API, canRemoveKoofrCanary } = require("./network-policy.cjs");
 const preview = require("../package.json").pandoraPreview === true;
 // A packaged build can verify just its first screen without UI, input data,
 // selected paths or IPC extensions. It never opens an existing profile.
@@ -427,7 +428,7 @@ handle("favicon:get", (host) => fetchIcon(host));
 
 /* ---------------------------------------------------------------- network (WebDAV) */
 
-const ALLOWED_METHODS = new Set(["GET", "PUT", "HEAD", "PROPFIND", "MKCOL"]);
+const ALLOWED_METHODS = new Set(["GET", "PUT", "HEAD", "PROPFIND", "MKCOL", "DELETE"]);
 const ALLOWED_HEADERS = new Set(["authorization", "content-type", "depth", "if-match", "if-none-match", "accept", "cache-control", "pragma"]);
 
 handle("http:request", async (request) => {
@@ -442,8 +443,14 @@ handle("http:request", async (request) => {
     if (ALLOWED_HEADERS.has(k.toLowerCase())) headers[k] = str(v, 8192);
   }
   const body = request.body === undefined ? undefined : str(request.body, MAX_VAULT_BYTES);
+  if (method === "DELETE" && !canRemoveKoofrCanary(url, headers, body)) throw new Error("Метод запрещён.");
+  const update = url.href === RELEASE_API;
+  if (update && (method !== "GET" || body !== undefined ||
+      Object.keys(headers).some((key) => !["accept", "cache-control"].includes(key.toLowerCase()))))
+    throw new Error("Метод запрещён.");
+  const limit = update ? 512 * 1024 : MAX_VAULT_BYTES;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 30_000);
+  const timer = setTimeout(() => controller.abort(), update ? 10_000 : 30_000);
   try {
     const res = await net.fetch(url.toString(), {
       method,
@@ -454,7 +461,7 @@ handle("http:request", async (request) => {
       cache: "no-store",
       signal: controller.signal,
     });
-    if (Number(res.headers.get("content-length") || 0) > MAX_VAULT_BYTES) {
+    if (Number(res.headers.get("content-length") || 0) > limit) {
       controller.abort();
       throw new Error("Снимок слишком большой");
     }
@@ -463,7 +470,7 @@ handle("http:request", async (request) => {
     if (res.body) {
       for await (const chunk of res.body) {
         size += chunk.byteLength;
-        if (size > MAX_VAULT_BYTES) {
+        if (size > limit) {
           controller.abort();
           throw new Error("Снимок слишком большой");
         }
@@ -477,7 +484,7 @@ handle("http:request", async (request) => {
     });
     return { status: res.status, body: text, headers: out };
   } catch (error) {
-    throw new Error(error.name === "AbortError" ? "Сервер не ответил за 30 секунд." : "Нет связи с сервером.");
+    throw new Error(error.name === "AbortError" ? "Сервер не ответил вовремя." : "Нет связи с сервером.");
   } finally {
     clearTimeout(timer);
   }
@@ -789,6 +796,8 @@ app.on("web-contents-created", (_e, contents) => {
   contents.on("will-attach-webview", (event) => event.preventDefault());
 });
 
-app.on("before-quit", clearOwnedClipboard);
+app.on("before-quit", () => {
+  clearOwnedClipboard();
+});
 
 app.on("window-all-closed", () => app.quit());

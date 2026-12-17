@@ -14,7 +14,8 @@ import { deviceId, platform } from "../platform";
 import type { UnlockStatus } from "../platform/types";
 import { inspectConnection, runSync, SyncCancelled, SyncPasswordError, type Preflight } from "./sync";
 import { fileUrl, SyncError, isLocal, normalizeServer, normalizeWebDav, validateWebDav } from "./webdav";
-import type { Conflict, Resolution, Decisions } from "./conflicts";
+import { documentsEqual, type Conflict, type Resolution, type Decisions } from "./conflicts";
+import { hasKoofrWriteProof, KoofrError } from "./koofr";
 import { canPersistSync, confirmCurrentVault, inspectDisk, payloadToSession, readArchive, UnverifiedWrite, writeVerified, type BackupInfo, type DiskState, type Session } from "./persistence";
 import { bytesEqual, fromBase64, wipe } from "../core/bytes";
 import { estimateStrength } from "../core/strength";
@@ -34,6 +35,8 @@ export type SyncState = {
   actionRequired?: boolean;
 };
 
+export type SyncConflict = { etag: string; generation?: number; items: Conflict[]; doc: VaultDoc; requiresPassword: boolean };
+
 type State = {
   phase: Phase;
   authRevision: number;
@@ -45,7 +48,7 @@ type State = {
   saveError: string | null;
   backups: BackupInfo[];
   diskIssue: DiskState["issue"];
-  conflicts: { etag: string; generation?: number; items: Conflict[]; doc: VaultDoc; requiresPassword: boolean } | null;
+  conflicts: SyncConflict | null;
   sync: SyncState;
   toasts: Toast[];
   filter: EntryFilter;
@@ -85,7 +88,6 @@ export const useStore = create<State>(() => ({
 
 const get = useStore.getState;
 const set = useStore.setState;
-
 /* ------------------------------------------------------------------ toasts */
 
 let toastSeq = 0;
@@ -204,8 +206,13 @@ async function commitSession(previous: Session | null, next: Session, preserveCu
 /** Only shared, user-visible changes need an outgoing indicator. A local
  * privacy preference or an incidental copy counter must not start networking. */
 function withPendingChanges(s: Session): LocalState {
-  const cfg = s.local.webdav;
-  return !cfg || cfg.pendingChanges ? s.local : { ...s.local, webdav:{ ...cfg, pendingChanges:true } };
+  const { webdav } = s.local;
+  return webdav && !webdav.pendingChanges
+    ? { ...s.local, webdav:{ ...webdav, pendingChanges:true } } : s.local;
+}
+
+function sharedChanged(previous: Session, doc: VaultDoc, key: VaultKey, wrap: KeyWrap) {
+  return previous.key !== key || previous.wrap !== wrap || !documentsEqual(previous.doc, doc);
 }
 
 export function mutate(fn: (doc: VaultDoc) => VaultDoc, opts: { sync?: boolean } = {}) {
@@ -312,7 +319,8 @@ export async function boot() {
     hasLegacy, notice, backups: disk.backups, diskIssue: issue, session: null, fileKeyId: keyId, saveError: null,
     unlockStatus,
     sync: { status: "off", message: null, needsPassword: null },
-    conflicts: null, selectedId: null, editing: null, editingInitial: null, mobileStack: [], query: "", toasts: [], offerQuickUnlock: false,
+    conflicts: null,
+    selectedId: null, editing: null, editingInitial: null, mobileStack: [], query: "", toasts: [], offerQuickUnlock: false,
   });
 }
 
@@ -719,6 +727,7 @@ type Flight = { epoch: number; again: boolean };
 let activeSync: Flight | null = null;
 let retryDelay = 15_000;
 let conflictGeneration = 0;
+type SyncOptions = { password?: string; decisions?: Decisions; reviewedDoc?: VaultDoc };
 
 function clearScheduledSync() {
   clearTimeout(autoSyncTimer);
@@ -784,6 +793,7 @@ function connectionTarget(config: WebDavConfig, prev: WebDavConfig | null): WebD
     provider: config.provider ?? "webdav",
     url: normalizeTarget(config), username: local ? "" : config.username.trim(),
     password: config.password, remotePath: config.remotePath.trim(),
+    ...(config.provider === "koofr" && config.koofrProof ? { koofrProof:config.koofrProof } : {}),
     legacyRemotePath: local ? null : config.legacyRemotePath, legacyMerged: local || config.legacyMerged,
     lastSyncAt: same ? prev.lastSyncAt : null, lastEtag: same ? prev.lastEtag : null,
     ...(same ? { baseline: prev.baseline, lastWrap: prev.lastWrap, lastRevision: prev.lastRevision } : {}),
@@ -812,10 +822,14 @@ export async function saveSyncConfig(config: WebDavConfig | null, reviewed?: Web
   if (reviewed !== undefined && reviewed !== prev)
     throw new Error("Состояние подключения изменилось. Проверьте его и повторите действие");
   const clean = config ? connectionTarget(config, prev) : null;
+  const guard = preflightGuard(s);
+  if (clean?.provider === "koofr") {
+    if (!await hasKoofrWriteProof(clean)) throw new KoofrError("unsafe-write");
+    guard();
+  }
   const legacy = { ...s.local.legacy };
   delete legacy.webdavHint;
   const local = parseLocal({ ...s.local, webdav: clean, legacy });
-  const guard = preflightGuard(s);
   const preflight = local.webdav ? await inspectConnection(platform(), local.webdav, guard) : undefined;
   if (preflight) guard();
   invalidateSync();
@@ -838,21 +852,28 @@ function targetIdentity(config: WebDavConfig) {
   catch { return null; }
 }
 
-export function dismissConflicts() {
-  set({ conflicts: null, sync: { status: "error", message: "Конфликт не разрешён. Изменения остались на устройстве", needsPassword: null, actionRequired:true } });
+export function dismissConflicts(expected?: SyncConflict) {
+  const pending = expected ?? get().conflicts;
+  if (!pending || get().conflicts !== pending) return;
+  const sync: SyncState = { status:"error", message:"Конфликт не разрешён. Изменения остались на устройстве", needsPassword:null, actionRequired:true };
+  set({ conflicts:null, sync });
 }
 
-export async function resolveSync(items: Resolution[], password?: string) {
-  const pending = get().conflicts;
-  if (!pending || pending.doc !== current().doc) {
+export async function resolveSync(items: Resolution[], password?: string, expected?: SyncConflict) {
+  const pending = expected ?? get().conflicts;
+  if (!pending || get().conflicts !== pending) return;
+  if (pending.doc !== current().doc) {
     toast("Копия изменилась. Сравните версии ещё раз", "error");
     await syncNow({ password });
     return;
   }
-  await syncNow({ decisions: { etag: pending.etag, items }, password });
+  const opts = { decisions:{ etag:pending.etag, items }, password, reviewedDoc:pending.doc };
+  await syncNow(opts);
 }
 
-export async function syncNow(opts: { silent?: boolean; password?: string; decisions?: Decisions; preflight?: Preflight } = {}) {
+type InternetSyncOptions = SyncOptions & { silent?: boolean; preflight?: Preflight };
+
+export async function syncNow(opts: InternetSyncOptions = {}) {
   const s = get().session;
   if (!s?.local.webdav || get().diskIssue || get().phase !== "unlocked") return;
   if (opts.silent && (get().conflicts || get().sync.needsPassword || get().sync.actionRequired)) return;
@@ -869,6 +890,10 @@ export async function syncNow(opts: { silent?: boolean; password?: string; decis
     if (!opts.silent) toast("Завершите редактирование перед синхронизацией");
     scheduleAutoSync(1800);
     return;
+  }
+  if (opts.reviewedDoc && opts.reviewedDoc !== s.doc) {
+    toast("Копия изменилась. Сравните версии ещё раз", "error");
+    opts = { ...opts, decisions:undefined, reviewedDoc:undefined };
   }
   const task: Flight = { epoch: syncEpoch, again: false };
   activeSync = task;
@@ -891,9 +916,9 @@ export async function syncNow(opts: { silent?: boolean; password?: string; decis
         await commitSession(durable, staged);
         durable = staged;
       },
-      beforePublish: ({ doc, key, wrap, config }) => canPersistSync(io, device, {
-        doc, key, wrap, local: { ...s.local, webdav: config },
-      }, bootEnvelope),
+      beforePublish: ({ doc, key, wrap, config }) => {
+        return canPersistSync(io, device, { doc, key, wrap, local:{ ...durable.local, webdav:config } }, bootEnvelope);
+      },
     });
     if (out.kind === "done" && out.keyReplaced) adopted = out.key;
     if (!snapshotCurrent()) throw new SyncCancelled();
@@ -930,13 +955,14 @@ export async function syncNow(opts: { silent?: boolean; password?: string; decis
       return;
     }
 
-    const local = parseLocal({ ...s.local, webdav: out.config });
+    const changed = sharedChanged(s, out.doc, out.key, out.wrap);
+    const local = parseLocal({ ...durable.local, webdav:out.config });
     // A permanent remote deletion wins on the shared document. It must
     // not consume the only device copy of an unsynchronized offline edit.
     // User decisions can also discard local fields within the backup interval.
     const protect = out.keyReplaced || out.passwordChangedElsewhere || out.stats.removed > 0 ||
       out.recoveredPublish || !!out.recognisedSplits || !!opts.decisions?.items.length;
-    await commitSession(durable, { key: out.key, wrap: out.wrap, doc: out.doc, local }, protect);
+    await commitSession(durable, { key:out.key, wrap:out.wrap, doc:changed ? out.doc : s.doc, local }, protect);
     adopted = undefined;
     if (out.keyReplaced) s.key.destroy();
     if (!sameSession()) return;

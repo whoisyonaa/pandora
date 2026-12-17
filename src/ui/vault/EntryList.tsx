@@ -1,3 +1,4 @@
+import { reviewedCopy } from "../../content/reviewedCopy";
 import { Star } from "lucide-react";
 import { useEntryWindow } from "./useEntryWindow";
 import { memo, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
@@ -28,7 +29,7 @@ const Row = memo(function Row({ entry, similar, selected, pos, total, onOpen, on
   useEffect(() => () => clearTimeout(timer.current), []);
   const start = useRef<{ x: number; y: number } | null>(null);
   const sub = trash ? `Удалено ${ago(entry.deletedAt)}` : subtitle(entry);
-  const hint = similar && `Похожие записи: ${similar.position} из ${similar.count} в этом списке, по дате создания`;
+  const hint = similar && reviewedCopy.similarEntries(similar.position, similar.count);
   return (
     <li role="option" aria-posinset={pos} aria-setsize={total} aria-selected={selected} id={`entry-${entry.id}`}>
       <button

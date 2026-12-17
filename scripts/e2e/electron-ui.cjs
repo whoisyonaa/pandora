@@ -252,7 +252,17 @@ async function setupPin(digits) {
 
 async function connect() {
   await button("Настройки", ".sidebar");
-  await button("Локальный сервер");
+  await until("open sync provider menu", () => evaluate(() => {
+    if (document.querySelector(".settings-sync")?.getClientRects().length) return true;
+    const other = [...document.querySelectorAll(".settings button")].find(b =>
+      b.getClientRects().length && !b.disabled && !b.closest("[inert]") &&
+      ["Другой сервер", "Other server"].includes(b.textContent.trim()));
+    if (!other) return false;
+    other.scrollIntoView({ block: "nearest" });
+    other.click();
+    return true;
+  }));
+  await button("Локальный сервер", ".settings-sync");
   await input("Адрес сервера", "127.0.0.1:" + fixture.port);
   await input("Токен устройства", fixture.token);
   await button("Проверить связь");
@@ -643,6 +653,8 @@ async function primary() {
   await button("Синхронизировать", ".settings");
   await has("Синхронизировано, изменений нет");
   assert(confirmed.equals(fs.readFileSync(diskFile)), "Repeated sync rewrote local bytes");
+  await has("Yona · @whoisyona");
+
   await button("Заблокировать (Ctrl+L)");
   await has("С возвращением");
   await size(390, 844);
@@ -1111,6 +1123,15 @@ run().catch(async error => {
   const safe = mask(error.message);
   record("PANDORA-FAIL " + stage + ": " + safe.slice(0, 190));
   if (wc && !wc.isDestroyed()) {
+    try {
+      const screen = await evaluate(() => ({
+        boot: !!document.querySelector(".boot"),
+        mounted: !!document.querySelector("#root > *"),
+        heading: document.querySelector("main h1,.auth h1")?.textContent?.slice(0, 80) ?? "",
+        alert: document.querySelector(".auth-card[role=alert] .auth-lead")?.textContent?.slice(0, 170) ?? "",
+      }));
+      issues.push("screen: " + mask(JSON.stringify(screen)));
+    } catch { /* the failed window may have been destroyed */ }
     try {
       await shot("failed-" + fixture.scenario);
       const errors = await evaluate(() => [...document.querySelectorAll(".field-error,.auth-notice,.danger-banner,.settings-line-desc")]

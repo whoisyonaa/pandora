@@ -1,3 +1,4 @@
+import { reviewedCopy } from "../content/reviewedCopy";
 import { Cloud, Download, FileUp, KeyRound, Lock, LogOut, Palette, RefreshCw, Shield, Trash2 } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import {
@@ -32,6 +33,12 @@ import { ago } from "./hooks";
 import { setPrefs, usePrefs, type Accent } from "./prefs";
 import { Button, SecretField, Segmented, StrengthMeter, Switch, TextField } from "./primitives";
 import { Sheet } from "./Sheet";
+import { KoofrSetup } from "./KoofrSetup";
+import { KOOFR_DEFAULT_FOLDER, KoofrError, koofrFolderFromConfig } from "../app/koofr";
+import { UpdateCheck } from "./UpdateCheck";
+import { authorCredit } from "../content/author";
+
+const settingsLocale = (): "ru" | "en" => /^ru(?:-|$)/i.test(navigator.language) ? "ru" : "en";
 
 function Section({ icon, title, children }: { icon: ReactNode; title: string; children: ReactNode }) {
   return (
@@ -123,7 +130,7 @@ function SecuritySection() {
       </Line>
       {p.kind !== "web" && <Switch
         label="Скрывать от снимков экрана"
-        description={p.kind === "android" ? "В том числе в списке недавних приложений" : "Запрашивать защиту окна у Windows. Она зависит от способа захвата"}
+        description={p.kind === "android" ? "В том числе в списке недавних приложений" : reviewedCopy.windowCaptureDescription}
         checked={security.screenProtection} disabled={screenBusy}
         onChange={async (value) => {
           setScreenBusy(true);
@@ -233,18 +240,30 @@ const EMPTY_DAV: WebDavConfig = {
   legacyRemotePath: null, legacyMerged: true, lastSyncAt: null, lastEtag: null,
 };
 
+function koofrInitial(config: WebDavConfig | null) {
+  if (config?.provider !== "koofr") return undefined;
+  // Keep Settings usable if restored local data contains an obsolete Koofr destination.
+  let folder = KOOFR_DEFAULT_FOLDER;
+  try { folder = koofrFolderFromConfig(config); }
+  catch (error) { if (!(error instanceof KoofrError)) throw error; }
+  return { folder, email:config.username };
+}
+
 function SyncSection() {
   const hint = useStore((s) => s.session!.local.legacy.webdavHint);
   const config = useStore((s) => s.session!.local.webdav);
   const sync = useStore((s) => s.sync);
   const [form, setForm] = useState<WebDavConfig>(EMPTY_DAV);
-  const [editing, setEditing] = useState(!config);
+  const [editing, setEditing] = useState(!config && !!hint);
+  const [koofrOpen, setKoofrOpen] = useState(false);
   const [error, setError] = useState("");
   const [pending, setPending] = useState<"check" | "save" | null>(null);
   const [checked, setChecked] = useState("");
   const busy = pending !== null;
   const clearMessages = () => { setError(""); setChecked(""); };
   const local = isLocal(form);
+  const io = platform();
+  const locale = settingsLocale();
   const save = async (checkOnly = false) => {
     if (busy) return;
     clearMessages();
@@ -257,7 +276,7 @@ function SyncSection() {
       if (risk && await ask({
         title:"Сменить подключение?",
         body:(risk === "receipt"
-          ? "Прежний сервер мог сохранить данные. После смены Pandora не сможет проверить результат прошлой отправки."
+          ? reviewedCopy.serverReplaceUnverified
           : "Есть локальные изменения. Они останутся на этом устройстве, но могут отсутствовать на прежнем сервере.") +
           " Новая синхронизация затронет всё хранилище.",
         confirm:"Сменить и синхронизировать",
@@ -272,7 +291,7 @@ function SyncSection() {
     await ask({
       title: sync.needsPassword === "legacy" ? "Старая копия WebDAV" : "Мастер-пароль на сервере",
       body: sync.needsPassword === "changed"
-        ? "Не удалось однозначно определить, какой пароль новее. Подтверждение сделает мастер-пароль серверной копии основным здесь. Быстрый вход потребуется настроить заново."
+        ? reviewedCopy.serverPasswordChoice
         : sync.needsPassword === "legacy" ? "Данные из файла 0.x будут объединены. Исходный файл останется без изменений."
         : "После объединения устройства будут использовать этот пароль. Быстрый вход потребуется настроить заново. Рекомендуется заранее сохранить копии.",
       input: { label: "Мастер-пароль копии", secret: true },
@@ -301,9 +320,28 @@ function SyncSection() {
           config?.pendingChanges ? " Неподтверждённые изменения останутся на этом устройстве." : ""),
       confirm: "Отключить", run: () => saveSyncConfig(null, config),
     });
-    if (ok !== null) { setForm(EMPTY_DAV); setEditing(true); clearMessages(); }
+    if (ok !== null) { setForm(EMPTY_DAV); setEditing(false); clearMessages(); }
   };
   return <Section icon={<Cloud size={16} />} title="Синхронизация">
+    {!config && !editing && <Line stretch title={locale === "ru" ? "Через интернет" : "Over the internet"}
+      desc={locale === "ru" ? "Одна папка Koofr для обоих устройств. Свой сервер не нужен." : "One Koofr folder for both devices. No server to set up."}>
+      <div className="btn-row"><Button tone="primary" onClick={() => setKoofrOpen(true)}>Koofr</Button>
+        <Button tone="ghost" onClick={() => { setForm(EMPTY_DAV); setEditing(true); clearMessages(); }}>
+          {locale === "ru" ? "Другой сервер" : "Other server"}
+        </Button>
+      </div>
+    </Line>}
+    <KoofrSetup open={koofrOpen} locale={locale} onClose={() => setKoofrOpen(false)} http={io.http}
+      openExternal={io.openExternal} onReadOnly={testSyncConnection}
+      initial={koofrInitial(config)}
+      onEnable={async (next) => {
+        if (connectionWarning(config,next) && await ask({
+          title:"Сменить подключение?", body:"Локальные записи сохранятся. Pandora больше не сможет проверить неподтверждённую отправку на прежний сервер.",
+          confirm:"Сменить подключение",
+        }) === null) throw new KoofrError("cancelled");
+        await saveSyncConfig(next,config);
+        setEditing(false);
+      }} />
     {!editing && config && sync.status !== "running" && (config.pendingPublish || config.pendingChanges || sync.retry) &&
       <p className="sync-check is-pending" role="status">
         {config.pendingPublish ? <>
@@ -317,7 +355,7 @@ function SyncSection() {
           {new Date(sync.retry.at).toLocaleTimeString("ru-RU")}</time>
           {sync.retry.kind === "network" ? " или при восстановлении связи" : ""}, пока хранилище открыто.</>}
       </p>}
-    {editing || !config ? <form className="settings-sync dialog-form" aria-busy={busy} inert={busy} onChangeCapture={clearMessages} onSubmit={(e) => { e.preventDefault(); void save(); }}>
+    {editing ? <form className="settings-sync dialog-form" aria-busy={busy} inert={busy} onChangeCapture={clearMessages} onSubmit={(e) => { e.preventDefault(); void save(); }}>
       <Segmented label="Сервис синхронизации" value={local ? "local" : "webdav"}
         options={[{ label: "WebDAV", value: "webdav" }, { label: "Локальный сервер", value: "local" }]}
         onChange={(provider) => {
@@ -357,7 +395,7 @@ function SyncSection() {
         onChange={(e) => setForm({ ...form, password: e.target.value })} />
       {!local && <>
         <TextField label="Файл на сервере" autoCapitalize="off" value={form.remotePath} onChange={(e) => setForm({ ...form, remotePath: e.target.value })} />
-        <Switch label="Импортировать файл Pandora 0.x" description="Один раз в новый файл. Сначала закройте Pandora 0.x на всех устройствах. Старый файл останется на сервере."
+        <Switch label="Импортировать файл Pandora 0.x" description={reviewedCopy.legacyVaultServerMigration}
           checked={!!form.legacyRemotePath && !form.legacyMerged}
           onChange={(on) => { clearMessages(); setForm({ ...form, legacyRemotePath: on ? "pandora-vault.pandora" : null, legacyMerged: !on }); }} />
         {form.legacyRemotePath !== null && !form.legacyMerged && <TextField label="Старый файл" value={form.legacyRemotePath}
@@ -366,14 +404,15 @@ function SyncSection() {
       {checked && <p className="sync-check" role="status">{checked}</p>}
       {error && <p role="alert" className="field-error">{error}</p>}
       <div className="btn-row">
-        {config && <Button type="button" tone="ghost" disabled={busy} onClick={() => { setEditing(false); setForm(EMPTY_DAV); clearMessages(); }}>Отмена</Button>}
+        <Button type="button" tone="ghost" disabled={busy} onClick={() => { setEditing(false); setForm(EMPTY_DAV); clearMessages(); }}>Отмена</Button>
         <Button type="button" disabled={busy} busy={pending === "check"} onClick={() => void save(true)}>Проверить связь</Button>
         <Button type="submit" tone="primary" disabled={busy} busy={pending === "save"}>Подключить и синхронизировать</Button>
       </div>
-    </form> : <>
-      <Line title={isLocal(config) ? "Локальный сервер" : "WebDAV"} desc={config.url.replace(/^https:\/\//i, "")}>
+    </form> : config ? <>
+      <Line title={config.provider === "koofr" ? "Koofr" : isLocal(config) ? "Локальный сервер" : "WebDAV"} desc={config.url.replace(/^https:\/\//i, "")}>
         <div className="btn-row">
           <Button onClick={() => {
+            if (config.provider === "koofr") { setKoofrOpen(true); return; }
             const { provider, url, username, password, remotePath, legacyRemotePath, legacyMerged } = config;
             setForm({ ...EMPTY_DAV, provider, url, username, password, remotePath, legacyRemotePath, legacyMerged });
             setEditing(true); clearMessages();
@@ -387,7 +426,7 @@ function SyncSection() {
           <Button icon={<RefreshCw size={15} className={sync.status === "running" ? "spin" : undefined} />}
             disabled={sync.status === "running"} onClick={() => void syncNow()}>Синхронизировать</Button>}
       </Line>
-    </>}
+    </> : null}
   </Section>;
 }
 
@@ -482,6 +521,10 @@ function AboutSection() {
   const p = platform();
   return (
     <Section icon={<Shield size={16} />} title="О приложении">
+      <Line stretch title={settingsLocale() === "ru" ? "Обновления" : "Updates"}>
+        <UpdateCheck platform={p} locale={settingsLocale()} />
+      </Line>
+      <Line title={authorCredit.title[settingsLocale()]} desc={authorCredit.value} />
       <Line title={`Pandora ${p.version}`} desc="Шифрование: Argon2id (64 МиБ) и AES-256-GCM. Данные хранятся только на ваших устройствах и, если включено, в зашифрованной копии на выбранном сервере." />
     </Section>
   );

@@ -3,7 +3,7 @@ import { LegacyPasswordError, extractLegacyEncrypted, importLegacyText, legacyDi
 import { entryChanges, type MergeStats } from "../core/merge";
 import { parseDoc } from "../core/schema";
 import { sha256Text } from "../core/bytes";
-import { recogniseSplits, splitReceipt } from "../core/splitReceipt";
+import { recogniseSplits, splitOriginals, splitReceipt } from "../core/splitReceipt";
 import type { PendingPublish, SplitPair, VaultDoc, WebDavConfig } from "../core/types";
 import type { Platform } from "../platform/types";
 import { baseline, documentsEqual, mergeWithChoices, type Conflict, type Decisions } from "./conflicts";
@@ -20,6 +20,7 @@ export type SyncInput = {
   decisions?: Decisions;
   preflight?: Preflight;
   current?: () => boolean;
+  trackPublication?: boolean;
   rememberPublish?: (proof: PendingPublish) => Promise<void>;
   beforePublish?: (snapshot: Pick<SyncInput, "doc" | "key" | "wrap" | "config">) => Promise<void>;
 };
@@ -225,7 +226,17 @@ export async function runSync(input: SyncInput): Promise<SyncOutcome> {
         } else {
           const decisions = input.decisions?.etag === remote.etag ? input.decisions?.items : undefined;
           const pending = config.pendingPublish;
-          if (pending?.split && !wantsLegacy(config) && pending.source === await sourceHash()) {
+          let validSplitSource = false;
+          if (pending?.split && !wantsLegacy(config)) {
+            const { originals, pairs } = pending.split;
+            if (originals === undefined) {
+              validSplitSource = pending.source === await sourceHash();
+            } else if (originals.length === pairs.length) {
+              const actual = await splitOriginals(source, input.key.keyId, ownWrap, pairs, check);
+              validSplitSource = !!actual && actual.every((hash, i) => hash === originals[i]);
+            }
+          }
+          if (pending?.split && validSplitSource) {
             check();
             const currentChoices = new Set(decisions?.map(item => item.id));
             if (!pending.split.pairs.some(([id, copy]) => currentChoices.has(id) || currentChoices.has(copy))) {
@@ -284,12 +295,17 @@ export async function runSync(input: SyncInput): Promise<SyncOutcome> {
         check();
         const text = JSON.stringify(env);
         const manual = remote && input.decisions?.etag === remote.etag && input.decisions.items.length > 0;
-        if (input.rememberPublish && (manual || legacySource)) {
+        if (input.rememberPublish && (manual || legacySource || input.trackPublication)) {
           // No proposed plaintext, field choices or unconfirmed revisions.
           const proof: PendingPublish = { source: await sourceHash(), snapshot: await sha256Text(text) };
           if (manual && approved.length) {
             const split = await splitReceipt(doc, fingerprint, approved, check);
-            if (split) proof.split = split;
+            if (split) {
+              const originals = input.trackPublication
+                ? await splitOriginals(source, input.key.keyId, ownWrap, approved, check)
+                : undefined;
+              proof.split = originals ? { ...split, originals } : split;
+            }
           }
           check();
           await input.rememberPublish(proof);

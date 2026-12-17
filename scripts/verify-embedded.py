@@ -7,6 +7,7 @@ import hashlib
 import json
 import mmap
 import os
+import re
 from pathlib import Path
 import struct
 import subprocess
@@ -65,7 +66,7 @@ def main():
     candidates = list(CACHE.glob("7zip-win-x64-*/bin/7za.exe"))
     require(len(candidates) == 1 and digest(candidates[0]) == BINARY, "Unverified packager binary")
     version = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))["version"]
-    require(version == "1.1.0", "Unknown preview version")
+    require(isinstance(version, str) and re.fullmatch(r"(?:0|[1-9][0-9]{0,4})(?:\.(?:0|[1-9][0-9]{0,4})){2}", version), "Invalid stable package version")
     exe = out / (("Pandora-Setup-" if setup else "Pandora-Preview-") + version + ".exe")
     unpacked = out / "win-unpacked"
     require(unpacked.is_dir() and unpacked.resolve() == unpacked, "Unexpected unpacked directory")
