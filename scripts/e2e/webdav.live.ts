@@ -293,8 +293,8 @@ describe("WebDAV client ↔ loopback HTTPS fixture", () => {
     const desk = await device();
     const pending = { ...desk, config: { ...desk.config, legacyRemotePath, legacyMerged: false } };
     accept(desk, await runSync(desk));
-    await expect(inspectConnection(pending.platform, pending.config, () => undefined)).rejects.toThrow(/уже существует/);
-    await expect(runSync(pending)).rejects.toThrow(/уже существует/);
+    await expect(inspectConnection(pending.platform, pending.config, () => undefined)).rejects.toThrow(/В облаке уже есть записи/);
+    await expect(runSync(pending)).rejects.toThrow(/В облаке уже есть записи/);
     expect(legacyReads).toBe(0);
     expect(writes).toBe(1);
   });

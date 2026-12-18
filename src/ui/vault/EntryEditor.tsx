@@ -1,3 +1,4 @@
+import { settingsCopy as labels } from "../../content/settings";
 import { reviewedCopy } from "../../content/reviewedCopy";
 import { NO_FOLDERS } from "../shared";
 import { Folder, ImagePlus, Inbox, Sparkles, Star, X } from "lucide-react";
@@ -131,7 +132,7 @@ export function EntryEditor() {
   const previewApproved = !!preview && preview.id === draft?.id && preview.host === iconHost;
   useEffect(() => {
     const id = draft?.id;
-    if (!autoIcons || !previewApproved || !iconHost || !id || draft?.icon || skip || manual.current || busy) return;
+    if (!previewApproved || !iconHost || !id || draft?.icon || skip || manual.current || busy) return;
     let cancelled = false;
     const timer = setTimeout(async () => {
       setIconBusy(true);
@@ -176,7 +177,7 @@ export function EntryEditor() {
     setError(null);
     try {
       let icon = d.icon;
-      if (autoIcons && iconHost && (iconHost !== storedHost || previewApproved) && !skip && !manual.current && !icon) {
+      if (iconHost && ((autoIcons && iconHost !== storedHost) || previewApproved) && !skip && !manual.current && !icon) {
         // Saving credentials stays responsive even if DNS is stalled.
         const job = requestIcon(iconHost);
         let timer: ReturnType<typeof setTimeout> | undefined;
@@ -321,7 +322,7 @@ export function EntryEditor() {
               const changed = faviconHost(value) !== iconHost;
               if (changed && !manual.current) setSkip(false);
               set({ url: value, ...(changed && !manual.current ? { icon: null } : {}) });
-            }} hint={iconBusy ? "Получаем иконку по HTTPS…" : undefined} enterKeyHint="next" />
+            }} hint={iconBusy ? labels.iconBusy : undefined} enterKeyHint="next" />
             {!!platform().fetchIcon && autoIcons && iconHost && !draft.icon && !iconBusy && !busy &&
               (unavailable || skip || (storedHost === iconHost && !previewApproved)) &&
               <button type="button" className="link-btn icon-opt-in" onClick={() => {
@@ -330,6 +331,14 @@ export function EntryEditor() {
                 setSkip(false);
                 setPreview({ host:iconHost, id:draft.id });
               }}>{unavailable ? "Повторить загрузку иконки" : "Получить иконку"}</button>}
+            {unavailable && !draft.icon && <p className="fine-print" role="status">{labels.missing}</p>}
+            {!!platform().fetchIcon && !autoIcons && iconHost && !draft.icon && !iconBusy &&
+              <button type="button" className="link-btn icon-opt-in" disabled={busy} onClick={() => {
+                iconTask.current = null;
+                setUnavailable(false);
+                setSkip(false);
+                setPreview({host:iconHost, id:draft.id});
+              }}>{labels.fetch} · {iconHost}</button>}
             {!!platform().fetchIcon && !autoIcons && !!iconHost && !draft.icon &&
               <button type="button" className="link-btn icon-opt-in" onClick={async () => {
                 const ok = await ask({ title: "Загружать иконки сайтов?", body: reviewedCopy.siteIconPrivacy, confirm: "Включить" });

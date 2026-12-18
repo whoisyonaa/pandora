@@ -1,3 +1,4 @@
+import { settingsCopy as copy } from "../content/settings";
 import { ExternalLink } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -87,6 +88,15 @@ function explain(error: unknown): { code: KoofrErrorCode; cleanupFile?: string }
   return {code:"network"};
 }
 
+export function KoofrGuide({openExternal}: {openExternal?: KoofrSetupProps["openExternal"]}) {
+  return <details className="koofr-help">
+    <summary>{copy.guide}</summary>
+    <p>{copy.intro}</p>
+    {openExternal && <Button type="button" icon={<ExternalLink size={16} />} onClick={() => openExternal(KOOFR_WEB_APP)}>{words.ru.open}</Button>}
+    <ol>{copy.steps.map(step => <li key={step}>{step}</li>)}</ol>
+  </details>;
+}
+
 export function KoofrSetup({open, onClose, http, onReadOnly, onEnable, openExternal, locale = "ru", initial}: KoofrSetupProps) {
   const t = words[locale];
   const folder = initial?.folder ?? KOOFR_DEFAULT_FOLDER;
@@ -164,7 +174,7 @@ export function KoofrSetup({open, onClose, http, onReadOnly, onEnable, openExter
           <p>{t.intro}</p>
           <Button tone="ghost" icon={<ExternalLink size={16} aria-hidden />} disabled={busy !== null}
             onClick={() => openExternal(KOOFR_WEB_APP)}>{t.open}</Button>
-          <ol><li>{t.create}</li><li>{t.generate}</li></ol>
+          {locale === "ru" ? <KoofrGuide /> : <ol><li>{t.create}</li><li>{t.generate}</li></ol>}
         </div>
         <form onSubmit={event => { event.preventDefault(); void run("check"); }}>
           <TextField label={t.folder} hint={t.same} value={fields.folder} maxLength={60}

@@ -12,3 +12,17 @@
 .koofr-info:empty { display: none; }
 .koofr-error { color: var(--danger, inherit); overflow-wrap: anywhere; }
 .koofr-footer { justify-content: flex-end; }
+
+.koofr-help { min-width: 0; line-height: 1.5; overflow-wrap: anywhere; }
+.koofr-help summary { cursor: pointer; font-weight: 600; padding-block: 11px; min-height: 44px; }
+.koofr-help ol { margin: .6rem 0; padding-inline-start: 1.6rem; }
+.koofr-help li + li { margin-top: .7rem; }
+.cloud-actions { display:flex; flex-wrap:wrap; gap:.6rem; }
+.cloud-actions .btn { min-height:44px; flex:1 1 auto; white-space:normal; }
+.cloud-actions { padding-top: .75rem; }
+.cloud-actions + .settings-line-desc { margin: .75rem 0; line-height: 1.5; }
+@media (max-width: 600px) {
+  .settings-line:has(+ .cloud-actions) { border-bottom: 0; padding-bottom: 0; }
+  .settings-line:has(+ .cloud-actions) .settings-line-control,
+  .settings-line:has(+ .cloud-actions) .btn { width: 100%; }
+}

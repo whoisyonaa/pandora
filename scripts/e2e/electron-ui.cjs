@@ -264,7 +264,7 @@ async function connect() {
   }));
   await button("Локальный сервер", ".settings-sync");
   await input("Адрес сервера", "127.0.0.1:" + fixture.port);
-  await input("Токен устройства", fixture.token);
+  await input("Код доступа устройства", fixture.token);
   await button("Проверить связь");
   await has("Сервер доступен.");
   await button("Подключить и синхронизировать");
@@ -275,7 +275,7 @@ async function connect() {
     await absent(".sheet");
   }
   await has("Последняя синхронизация:");
-  await has("Ревизия ");
+  await has("Версия ");
 }
 
 function legacyFixture(id = "demo-legacy") {
@@ -416,7 +416,7 @@ async function primary() {
   await until("encrypted export", () => fs.existsSync(exportPath));
   const archive = fs.readFileSync(exportPath, "utf8");
   assert(!archive.includes("Synthetic-Only") && JSON.parse(archive).format === "pandora-vault");
-  await button("Импортировать");
+  await button("Загрузить записи");
   const csv = "name,url,username,password,note\r\n" +
     "Orbit QA,https://orbit.example.test,qa1,  Synthetic-Only csv  ,one\r\n" +
     "Orbit QA,https://orbit.example.test,qa1,  Synthetic-Only csv  ,one\r\n" +
@@ -443,7 +443,7 @@ async function primary() {
   await absent(".sheet");
 
   mark("selective restore");
-  await button("Импортировать");
+  await button("Загрузить записи");
   await file("encrypted.pdv", archive);
   await input("Мастер-пароль копии", master, ".sheet");
   await button("Проверить копию", ".sheet");
@@ -540,7 +540,7 @@ async function primary() {
   mark("distinguishing encrypted copies on a compact screen");
   const samples = fs.readFileSync(path.join(root, "profile", "vault.pdv"), "utf8");
   assert.equal(JSON.parse(samples).kind, "local");
-  await button("Импортировать");
+  await button("Загрузить записи");
   await file("related.pdv", samples);
   await input("Мастер-пароль копии", master, ".sheet");
   await button("Проверить копию", ".sheet");
@@ -564,7 +564,7 @@ async function primary() {
   await button("Закрыть", ".sheet");
   await absent(".sheet");
   mark("large CSV scope and fixed action on a compact phone");
-  await button("Импортировать");
+  await button("Загрузить записи");
   const sampleRows = Array.from({length:2048}, (_, i) => "Batch " + i + ",account-" + i + ",fixture-only");
   await file("many.csv", ["name,username,password", ...sampleRows].join("\r\n"));
   await has("Добавить записи · 2048");
@@ -882,7 +882,7 @@ async function previousRelease(reopen) {
     mark("selectively recover an original 0.x entry with its folder; verify after re-lock");
     await loginMaster(previousMaster);
     await button("Настройки", ".sidebar");
-    await button("Импортировать", ".settings");
+    await button("Загрузить записи", ".settings");
     await file("synthetic.pandora", JSON.stringify(JSON.parse(fs.readFileSync(fixturePath, "utf8")).legacy));
     await input("Мастер-пароль копии", previousMaster, ".sheet");
     await button("Проверить копию", ".sheet");
@@ -946,7 +946,7 @@ async function expectVerifiedRevision() {
   assert(Number.isSafeInteger(fixture.expectedRevision) && fixture.expectedRevision > 0);
   await until("matching server revision", () => evaluate(revision =>
     [...document.querySelectorAll(".settings .settings-line-desc")].some(el =>
-      !!el.getClientRects().length && el.innerText.trim() === "Ревизия " + revision),
+      !!el.getClientRects().length && el.innerText.trim() === "Версия " + revision),
     fixture.expectedRevision));
 }
 
@@ -1078,9 +1078,9 @@ async function androidRead() {
     await input("Адрес WebDAV", davOrigin + "/dav", ".settings-sync");
     await input("Логин", "qa-desktop", ".settings-sync");
     await input("Пароль приложения", "preview-é-" + fixture.dav.secret, ".settings-sync");
-    await input("Файл на сервере", dav.file, ".settings-sync");
+    await input("Имя файла в облаке", dav.file, ".settings-sync");
     await button("Проверить связь", ".settings-sync");
-    await has("Снимок доступен. Сервер вернул сильный ETag.");
+    await has("Связь есть. Копия найдена. Ничего не меняли.");
     await button("Подключить и синхронизировать", ".settings-sync");
     await absent(".settings-sync");
     await has("Последняя синхронизация:");

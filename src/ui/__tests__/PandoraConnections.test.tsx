@@ -45,7 +45,7 @@ describe("Pandora connection entry points", () => {
     await boot();
     await createVault("Synthetic provider proof test · 6325");
     const candidate = makeKoofrConfig({ folder:"Pandora", email:"qa@example.invalid", appPassword:"test only" });
-    await expect(testSyncConnection(candidate)).resolves.toMatch(/Запись не проверялась/);
+    await expect(testSyncConnection(candidate)).resolves.toMatch(/Отправку ещё не проверяли/);
     expect(http).toHaveBeenCalled();
     http.mockClear();
     await expect(saveSyncConfig(candidate, null)).rejects.toMatchObject({ code:"unsafe-write" });

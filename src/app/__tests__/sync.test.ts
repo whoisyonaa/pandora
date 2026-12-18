@@ -424,7 +424,7 @@ describe("Preflight and identity-preserving settings", () => {
     updateLocal(state => ({ ...state, webdav: previous }));
     await flushSaves();
     p.http = async req => req.url.endsWith("/healthz") ? healthy : { status: 404, headers: healthy.headers, body: "" };
-    await expect(testSyncConnection({ ...previous, url: "another.test:9443" })).resolves.toMatch(/Снимка пока нет/);
+    await expect(testSyncConnection({ ...previous, url: "another.test:9443" })).resolves.toMatch(/Копии пока нет/);
     expect(useStore.getState().session?.local.webdav).toEqual(previous);
   });
 
@@ -835,4 +835,28 @@ describe("store sync lifecycle", () => {
     expect(useStore.getState().phase).toBe("locked");
     expect(useStore.getState().sync.status).toBe("off");
   });
+});
+
+it("receives into the device without publishing its own edits, then sends explicitly", async () => {
+  const { input, seal } = await fixture();
+  const remote = saveEntry(emptyDoc(), { ...blankEntry("b"), title:"Cloud" }, "b");
+  input.doc = saveEntry(input.doc, { ...blankEntry("a"), title:"Phone" }, "a");
+  const body = await seal(remote);
+  const methods:string[] = [];
+  input.platform.http = async req => {
+    methods.push(req.method);
+    return { status:200, headers:{etag:'"1"'}, body };
+  };
+  const result = await runSync({...input, direction:"receive"});
+  expect(methods).toEqual(["GET"]);
+  if (result.kind !== "done") throw Error(result.kind);
+  expect(result.doc.entries.map(e=>e.title).sort()).toEqual(["Cloud","Phone"]);
+  expect(result.config.pendingChanges).toBe(true);
+  expect(result.config.baseline).toEqual(await baseline(remote));
+  await expect(runSync({...input, direction:"send"})).rejects.toThrow();
+  expect(methods).toEqual(["GET","GET"]);
+  const sent = await runSync({...input, doc:result.doc, config:result.config, direction:"send"});
+  expect(sent).toMatchObject({kind:"done",uploaded:true});
+  expect(methods).toEqual(["GET","GET","GET","PUT"]);
+  input.key.destroy();
 });

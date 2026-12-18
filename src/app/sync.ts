@@ -1,3 +1,4 @@
+import { settingsCopy as copy } from "../content/settings";
 import { WrongPasswordError, envelopeWrap, openVerified, parseEnvelope, sealEnvelope, unlockEnvelope, wrapFingerprint, type KeyWrap, type VaultKey } from "../core/crypto";
 import { LegacyPasswordError, extractLegacyEncrypted, importLegacyText, legacyDigest } from "../core/legacy";
 import { entryChanges, type MergeStats } from "../core/merge";
@@ -9,7 +10,9 @@ import type { Platform } from "../platform/types";
 import { baseline, documentsEqual, mergeWithChoices, type Conflict, type Decisions } from "./conflicts";
 import { SyncError, checkLocalProtocol, createWebDav, fileUrl, isLocal, normalizeServer, strongEtag } from "./webdav";
 
+export type SyncDirection = "receive" | "send";
 export type SyncInput = {
+  direction?: SyncDirection;
   platform: Platform;
   deviceId: string;
   config: WebDavConfig;
@@ -72,7 +75,7 @@ export type Preflight = { config: WebDavConfig; snapshot: RemoteSnapshot; legacy
 const wantsLegacy = (config: WebDavConfig) => !isLocal(config) && !!config.legacyRemotePath && !config.legacyMerged;
 
 function alreadyExists(): never {
-  throw new SyncError("Снимок 1.x уже существует. Отключите импорт 0.x, подключитесь и импортируйте старый файл отдельно");
+  throw new SyncError(copy.legacy);
 }
 
 async function readLegacy(client: ReturnType<typeof createWebDav>, path: string) {
@@ -146,6 +149,7 @@ export async function runSync(input: SyncInput): Promise<SyncOutcome> {
   const check = () => {
     if (input.current && !input.current()) throw new SyncCancelled();
   };
+  if (input.direction && input.config.pendingPublish) throw new SyncError(copy.pendingProof);
   const client = createWebDav(input.platform, input.config, check);
   const ownWrap = await wrapFingerprint(input.wrap);
   for (let attempt = 0; attempt < 4; attempt++) {
@@ -179,6 +183,7 @@ export async function runSync(input: SyncInput): Promise<SyncOutcome> {
         };
       }
       checkContinuity(config, remote);
+      if (!remote && input.direction === "receive") throw new SyncError(copy.empty);
       if (remote) {
         if (config.pendingPublish && await samePublication(config, remote.text)) {
           check();
@@ -249,6 +254,8 @@ export async function runSync(input: SyncInput): Promise<SyncOutcome> {
             }
           }
           const merged = await mergeWithChoices(doc, remoteDoc, config.baseline, input.deviceId, decisions, check);
+          if (input.direction === "send" && (merged.conflicts.length || key !== input.key ||
+              changedElsewhere || !documentsEqual(merged.doc, source))) throw new SyncError(copy.firstReceive);
           if (merged.conflicts.length) {
             if (!strongEtag(remote.etag)) throw new SyncError("Нельзя разрешить конфликт без сильного ETag");
             return { kind: "conflict", etag: remote.etag, items: merged.conflicts };
@@ -278,14 +285,18 @@ export async function runSync(input: SyncInput): Promise<SyncOutcome> {
 
       check();
       const fingerprint = await wrapFingerprint(wrap);
-      const common = await baseline(doc, check);
+      const receiving = input.direction === "receive";
+      const common = await baseline(receiving && remoteDoc ? remoteDoc : doc, check);
       const upload = !remoteDoc || !documentsEqual(doc, remoteDoc) || remoteWrap !== fingerprint;
       let meta: { etag: string | null; revision?: number } | null = remote ? { etag: remote.etag, revision: remote.revision } : null;
       const next = { ...config, lastSyncAt: new Date().toISOString(), lastWrap: fingerprint, baseline: common };
       delete next.pendingPublish;
       delete next.confirmedState;
       delete next.pendingChanges;
-      if (upload) {
+      if (receiving && upload) {
+        next.pendingChanges = true;
+        next.lastWrap = remoteWrap!;
+      } else if (upload) {
         if (remote && !strongEtag(remote.etag)) {
           throw new SyncError("Сервер не поддерживает сильный ETag. Перезапись без проверки версии запрещена");
         }
@@ -327,11 +338,11 @@ export async function runSync(input: SyncInput): Promise<SyncOutcome> {
       }
       check();
       const completed = { ...next, lastEtag: meta?.etag ?? null, lastRevision: meta?.revision };
-      if (isLocal(config)) completed.confirmedState = await confirmedState(completed, fingerprint, doc);
+      if (isLocal(config) && !completed.pendingChanges) completed.confirmedState = await confirmedState(completed, fingerprint, doc);
       check();
       keepKey = true;
       return {
-        kind: "done", doc, key, wrap, stats, keyReplaced: key !== input.key, uploaded: upload, recoveredPublish,
+        kind: "done", doc, key, wrap, stats, keyReplaced: key !== input.key, uploaded: upload && !receiving, recoveredPublish,
         ...(recognisedSplits ? { recognisedSplits } : {}),
         passwordChangedElsewhere: changedElsewhere, config: completed,
       };

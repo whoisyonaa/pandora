@@ -53,8 +53,8 @@ describe("App", () => {
     expect(screen.getByText("Private.pandora")).toBeTruthy();
     expect(document.body.textContent).not.toMatch(/private-account|fixture-secret|private\/folder/);
     fireEvent.click(screen.getByRole("button", { name: "Подставить имена файлов" }));
-    expect((screen.getByLabelText("Старый файл") as HTMLInputElement).value).toBe("Private.pandora");
-    expect((screen.getByLabelText("Файл на сервере") as HTMLInputElement).value).toBe("Private.v2.pdv");
+    expect((screen.getByLabelText("Имя файла старой версии") as HTMLInputElement).value).toBe("Private.pandora");
+    expect((screen.getByLabelText("Имя файла в облаке") as HTMLInputElement).value).toBe("Private.v2.pdv");
     for (const label of ["Адрес WebDAV", "Логин", "Пароль приложения"])
       expect((screen.getByLabelText(label) as HTMLInputElement).value).toBe("");
     expect(useStore.getState().session?.local.webdav).toBeNull();

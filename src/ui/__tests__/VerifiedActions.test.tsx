@@ -305,7 +305,7 @@ describe("Verified user actions", () => {
     p.vaultFile.backups = async () => [{ name: "accounts.pdv", at: new Date().toISOString() }];
     p.vaultFile.readBackup = async () => snapshot;
     render(<TransferButton auth={locked} />);
-    click(locked ? /Проверить копию .pdv/ : "Импортировать");
+    click(locked ? /Проверить копию .pdv/ : "Загрузить записи");
     fireEvent.click(await screen.findByRole("button", { name: /accounts.pdv/ }));
     fireEvent.change(await screen.findByLabelText("Мастер-пароль копии"), { target: { value: "Synthetic workflow • 3067" } });
     click("Проверить копию");
@@ -324,7 +324,7 @@ describe("Verified user actions", () => {
     p.vaultFile.backups = async () => [{ name: "folders.pdv", at: new Date().toISOString() }];
     p.vaultFile.readBackup = async () => snapshot;
     render(<TransferButton />);
-    click("Импортировать");
+    click("Загрузить записи");
     fireEvent.click(await screen.findByRole("button", { name: /folders.pdv/ }));
     fireEvent.change(await screen.findByLabelText("Мастер-пароль копии"), { target: { value: "Synthetic workflow • 3067" } });
     click("Проверить копию");
@@ -422,7 +422,7 @@ describe("Verified user actions", () => {
     p.vaultFile.backups = async () => [{ name: "fixture.pdv", at: new Date().toISOString() }];
     p.vaultFile.readBackup = async () => archive;
     render(<TransferButton />);
-    click("Импортировать");
+    click("Загрузить записи");
     fireEvent.click(await screen.findByRole("button", { name: /fixture.pdv/ }));
     fireEvent.change(await screen.findByLabelText("Мастер-пароль копии"), { target: { value: "Synthetic workflow • 3067" } });
     click("Проверить копию");
@@ -464,7 +464,7 @@ describe("Verified user actions", () => {
   it("narrows CSV choices across every page without auto-selecting a duplicate or a disputed row", async () => {
     await setup();
     render(<TransferButton />);
-    click("Импортировать");
+    click("Загрузить записи");
     const rows = Array.from({ length:42 }, (_, n) => "Batch " + n + ",worker" + n + ",synthetic");
     const text = ["name,username,password", ...rows, rows[3], "Batch 3,worker3,variant", "Spare,other,test"].join("\n");
     const bytes = new TextEncoder().encode(text);
@@ -510,7 +510,7 @@ describe("Verified user actions", () => {
     p.vaultFile.backups = async () => [{name:"choices.pdv", at:new Date().toISOString()}];
     p.vaultFile.readBackup = async () => archive;
     render(<TransferButton />);
-    click("Импортировать");
+    click("Загрузить записи");
     fireEvent.click(await screen.findByRole("button", {name:/choices.pdv/}));
     fireEvent.change(await screen.findByLabelText("Мастер-пароль копии"), {target:{value:"Synthetic workflow • 3067"}});
     click("Проверить копию");
@@ -528,7 +528,7 @@ describe("Verified user actions", () => {
   it("cancels a large CSV read from the import sheet and displays only the next file", async () => {
     await setup();
     render(<TransferButton />);
-    click("Импортировать");
+    click("Загрузить записи");
     function choose(csv: string) {
       const data = new TextEncoder().encode(csv);
       fireEvent.change(document.querySelector('input[type="file"]')!, { target:{ files:[{
@@ -553,7 +553,7 @@ describe("Verified user actions", () => {
   it("replaces a changing column preview atomically and never imports a stale result", async () => {
     await setup();
     render(<TransferButton />);
-    click("Импортировать");
+    click("Загрузить записи");
     const data = new TextEncoder().encode("name;username;password;notes\nSite;tester;exact;" + "x".repeat(65_537));
     fireEvent.change(document.querySelector('input[type="file"]')!, { target:{ files:[{
       name:"fixture.csv", size:data.length, arrayBuffer:async () => data.buffer,
@@ -572,7 +572,7 @@ describe("Verified user actions", () => {
   it("recovers a CSV preview after switching delimiters and resets stale selections without showing the secret", async () => {
     await setup();
     render(<TransferButton />);
-    click("Импортировать");
+    click("Загрузить записи");
     const csv = "name;username;password\nAlpha;qa;  first,second  \nBeta;qb;  private two  ";
     const data = new TextEncoder().encode(csv);
     fireEvent.change(document.querySelector('input[type="file"]')!, { target:{ files:[{ name:"fixture.csv", size:data.length,
@@ -594,7 +594,7 @@ describe("Verified user actions", () => {
   it("distinguishes CSV rows without exposing fallback logins, notes or URL details in the preview", async () => {
     await setup();
     render(<TransferButton />);
-    click("Импортировать");
+    click("Загрузить записи");
     const csv = "name,url,username,password,note\r\n,,first@qa.test,qa-secret,test-note\r\n,,second@qa.test,qa-2,other-note\r\n" +
       "Mail,https://team.example.test/login?qa=private,third@qa.test,qa-3,";
     const bytes = new TextEncoder().encode(csv);
@@ -626,7 +626,7 @@ describe("Verified user actions", () => {
   it("filters CSV review rows, retains choices across views and rejects a stale comparison", async () => {
     await setup();
     render(<TransferButton />);
-    click("Импортировать");
+    click("Загрузить записи");
     const csv = "name,url,username,password\r\nExample,example.org,user,synthetic-first\r\nExample,example.org,user,synthetic-second\r\nBroken,data";
     const bytes = new TextEncoder().encode(csv);
     fireEvent.change(document.querySelector('input[type="file"]')!, {target: {files: [{name: "fixture.csv", size: bytes.length, arrayBuffer: async () => bytes.buffer}]}});

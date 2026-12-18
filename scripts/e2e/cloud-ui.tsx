@@ -12,7 +12,7 @@ if (!import.meta.env.DEV) throw new Error("Synthetic UI fixture is for the local
 const params = new URLSearchParams(location.search);
 const { p } = memoryPlatform();
 p.kind = params.get("mode") === "android" ? "android" : "electron";
-p.version = "1.1.2";
+p.version = "1.1.3";
 p.http = async () => ({ status:503, headers:{}, body:"" });
 p.openExternal = () => undefined;
 document.documentElement.dataset.platform = p.kind;

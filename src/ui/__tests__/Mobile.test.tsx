@@ -1,3 +1,4 @@
+import { sealEnvelope } from "../../core/crypto";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { appendCodes, markCodeUsed } from "../../core/features";
@@ -199,7 +200,7 @@ describe("Saved changes awaiting a server", () => {
     if (kind === "android") expect(button("Синхронизировать")).toHaveAccessibleDescription("Есть локальные изменения");
     else expect(document.querySelector(".sync-pill")).toHaveTextContent("Есть изменения");
     click("Настройки");
-    await screen.findByText("Есть локальные изменения.");
+    await screen.findByText("Изменения ещё не отправлены.");
     await act(async () => { await syncNow({silent:true}); });
     expect(await screen.findByText("Нужно внимание")).toBeInTheDocument();
     expect(document.querySelector(".sync-check.is-pending")).toHaveTextContent(/Повтор в/);
@@ -459,6 +460,18 @@ describe("Active mobile UI and desktop parity", () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it.each(["android","electron"] as const)("fetches once for an existing record without enabling automatic requests on %s", async kind => {
+    const {fetchIcon} = await setup(kind);
+    const item = {...blankEntry("qa"), title:"Synthetic", url:"microsoft.com/private"};
+    await act(async () => { await commitDoc(doc => ({...doc,entries:[item]})); });
+    act(() => startEdit(item));
+    expect(fetchIcon).not.toHaveBeenCalled();
+    click(/Получить значок/);
+    await waitFor(() => expect(state().editing?.icon).toBe("data:image/png;base64,AQID"));
+    expect(fetchIcon).toHaveBeenCalledExactlyOnceWith("microsoft.com");
+    expect(state().session!.local.security.autoIcons).toBeFalsy();
+  });
+
   it.each(["android", "electron"] as const)("never silently contacts an existing site on %s; allows retry after an unavailable icon", async kind => {
     const { fetchIcon } = await setup(kind);
     const item = { ...blankEntry("qa"), title:"Synthetic", url:"microsoft.com" };
@@ -471,14 +484,14 @@ describe("Active mobile UI and desktop parity", () => {
       act(() => startEdit(item));
       await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
       expect(fetchIcon).not.toHaveBeenCalled();
-      fetchIcon.mockResolvedValueOnce(null);
+      fetchIcon.mockResolvedValueOnce(null).mockResolvedValueOnce(null);
       click("Получить иконку");
       await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
-      expect(fetchIcon).toHaveBeenCalledExactlyOnceWith("microsoft.com");
+      expect(fetchIcon.mock.calls).toEqual([["microsoft.com"],["www.microsoft.com"]]);
       expect(state().editing?.icon).toBeNull();
       click("Повторить загрузку иконки");
       await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
-      expect(fetchIcon).toHaveBeenCalledTimes(2);
+      expect(fetchIcon).toHaveBeenCalledTimes(3);
       expect(state().editing?.icon).toBe("data:image/png;base64,AQID");
     } finally { vi.useRealTimers(); }
   });
@@ -755,7 +768,7 @@ describe("Active mobile UI and desktop parity", () => {
       await flushSaves();
     });
     click("Настройки");
-    expect(screen.getByText(/Отправка без подтверждения/)).toBeInTheDocument();
+    expect(screen.getByText(/Неизвестно, прошла ли последняя отправка/)).toBeInTheDocument();
     const provider = screen.getByText("WebDAV").closest(".settings-line")! as HTMLElement;
     fireEvent.click(within(provider).getByRole("button", {name:"Отключить"}));
     const dialog = await screen.findByRole("dialog");
@@ -849,14 +862,14 @@ describe("Active mobile UI and desktop parity", () => {
     fireEvent.click(screen.getByRole("button", { name: /другой сервер|other server/i }));
     fireEvent.click(screen.getByRole("radio", { name: "Локальный сервер" }));
     type("Адрес сервера", "host.test:9443");
-    type("Токен устройства", "synthetic-device-token");
+    type("Код доступа устройства", "synthetic-device-token");
     click("Проверить связь");
-    await screen.findByText(/Сервер доступен. Снимка пока нет/);
+    await screen.findByText(/Связь есть. Копии пока нет/);
     expect(methods).toEqual(["GET", "GET"]);
     expect(state().session!.local.webdav).toBeNull();
     expect(document.body.textContent).not.toContain("synthetic-device-token");
     type("Адрес сервера", "second.test:9443");
-    expect(screen.getByLabelText("Токен устройства")).toHaveValue("");
+    expect(screen.getByLabelText("Код доступа устройства")).toHaveValue("");
     expect(document.body.textContent).not.toContain("Сервер доступен");
   });
 
@@ -1012,4 +1025,38 @@ describe("Active mobile UI and desktop parity", () => {
     await waitFor(() => expect(state().tab).toBe("generator"));
     expect(state().editing).toBeNull();
   });
+});
+
+it.each(["android","electron"] as const)("recovers the old Koofr connection from settings, receives before sending on %s", async kind => {
+  const {p} = await setup(kind);
+  const {key,wrap,doc} = state().session!;
+  const cloud = createFolder(doc,"Cloud",null,"other").doc;
+  const body = JSON.stringify(await sealEnvelope({kind:"sync",key,wrap,payload:{doc:cloud},deviceId:"other"}));
+  const calls:string[] = [];
+  p.http = async req => {
+    calls.push(req.method);
+    return {status:200,headers:{etag:'"one"'},body};
+  };
+  await act(async () => {
+    updateLocal(s => ({...s,webdav:{provider:"webdav",url:"https://app.koofr.net/dav/Koofr",
+      username:"qa",password:"synthetic",remotePath:"qa.pdv",lastSyncAt:null,lastEtag:null,
+      legacyMerged:false,legacyRemotePath:"old.pandora"}}));
+    await flushSaves();
+    await commitDoc(d => createFolder(d,"Phone",null,"qa").doc);
+    await syncNow();
+  });
+  click("Настройки");
+  fireEvent.click(await screen.findByText("Как подключить Koofr"));
+  expect(screen.getByText(/App passwords/)).toBeVisible();
+  click("Использовать облачную копию");
+  await waitFor(() => expect(state().sync.status).toBe("ok"));
+  expect(state().session!.doc.folders.map(f=>f.name).sort()).toEqual(["Cloud","Phone"]);
+  expect(calls).toEqual(["GET","GET"]);
+  expect(state().session!.local.webdav?.legacyRemotePath).toBeNull();
+  click("Получить из облака");
+  await waitFor(() => expect(state().sync.status).toBe("ok"));
+  expect(calls).toEqual(["GET","GET","GET"]);
+  click("Отправить в облако");
+  await waitFor(() => expect(state().sync.status).toBe("ok"));
+  expect(calls).toEqual(["GET","GET","GET","GET","PUT"]);
 });

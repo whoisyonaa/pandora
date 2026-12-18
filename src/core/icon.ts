@@ -46,7 +46,11 @@ export async function loadFavicon(value: string, fetchIcon: ((host: string) => P
   const host = faviconHost(value);
   if (!host || !fetchIcon) return null;
   try {
-    return normalizeIcon(await fetchIcon(host));
+    const image = await fetchIcon(host);
+    if (image || host.split(".").length !== 2 || host.startsWith("www.")) return normalizeIcon(image);
+    // Some apex domains redirect to www. Never follow a server-supplied URL.
+    const alternate = faviconHost("www." + host);
+    return alternate ? normalizeIcon(await fetchIcon(alternate)) : null;
   } catch { return null; }
 }
 

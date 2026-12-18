@@ -228,6 +228,9 @@ describe("site parsing and privacy", () => {
       expect(await loadFavicon(value, fetchIcon)).toBeNull();
     }
     expect(fetchIcon).toHaveBeenCalledTimes(1);
+    const redirected = vi.fn(async (name:string) => name === "www.microsoft.com" ? "data:image/png;base64,AA==" : null);
+    expect(await loadFavicon("microsoft.com/private", redirected)).toBeTruthy();
+    expect(redirected.mock.calls).toEqual([["microsoft.com"],["www.microsoft.com"]]);
     expect(await loadFavicon("microsoft.com", async () => "data:image/svg+xml;base64,AA==")).toBeNull();
     expect(await loadFavicon("microsoft.com", async () => { throw new Error("offline"); })).toBeNull();
   });

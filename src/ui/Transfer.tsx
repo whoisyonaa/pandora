@@ -1,3 +1,4 @@
+import { settingsCopy as copy } from "../content/settings";
 import { reviewedCopy } from "../content/reviewedCopy";
 import { csvReviewCopy } from "../content/csvReview";
 import { ArchiveRestore, CheckCircle2, ChevronRight, Eye, EyeOff, FileUp, History, RefreshCw } from "lucide-react";
@@ -459,7 +460,7 @@ function Transfer({ onClose }: { onClose: () => void }) {
     finally { setBusy(false); }
   };
   return <Sheet open busy={busy} onClose={onClose} size={file?.kind === "csv" || archive ? "large" : "medium"}
-      title={doc ? "Импорт и восстановление" : "Проверка копии"}
+      title={doc ? copy.transferTitle : "Проверка копии"}
       footer={<div className="review-tools">
         <div className="reader-actions">
           {file && <Button disabled={busy} onClick={reset}>Другой файл</Button>}
@@ -468,7 +469,7 @@ function Transfer({ onClose }: { onClose: () => void }) {
         <div className="review-result" ref={setAction} />
       </div>}>
     {!file && <div className="reader">
-      <p className="dialog-body">{doc ? reviewedCopy.reviewImportBeforeSaving : "Выберите файл .pdv. Для проверки понадобится пароль, действовавший в момент создания копии."}</p>
+      <p className="dialog-body">{doc ? copy.transferHint : "Выберите файл .pdv. Для проверки понадобится пароль, действовавший в момент создания копии."}</p>
       <Button icon={<FileUp size={16} />} block busy={busy} onClick={() => input.current?.click()}>Выбрать файл</Button>
       <input ref={input} type="file" hidden accept={doc ? ".csv,.tsv,.pdv,.pandora,.json,text/csv,text/tab-separated-values,application/json,application/octet-stream" : ".pdv,application/octet-stream"}
         onChange={(e) => { const f = e.currentTarget.files?.[0]; e.currentTarget.value = ""; if (f) void choose(f.name, () => readImportFile(f), f.size); }} />
@@ -494,7 +495,7 @@ export function TransferButton({ auth = false }: { auth?: boolean }) {
   const [open, setOpen] = useState(false);
   return <>
     {auth ? <button type="button" className="link-btn" onClick={() => setOpen(true)}><ArchiveRestore size={15} /> Проверить копию .pdv</button>
-      : <Button icon={<FileUp size={16} />} onClick={() => setOpen(true)}>Импортировать</Button>}
+      : <Button icon={<FileUp size={16} />} onClick={() => setOpen(true)}>{copy.loadTitle}</Button>}
     {open && <Transfer onClose={() => setOpen(false)} />}
   </>;
 }

@@ -1,3 +1,4 @@
+import { settingsCopy as copy } from "../content/settings";
 import { reviewedCopy } from "../content/reviewedCopy";
 import { Cloud, Download, FileUp, KeyRound, Lock, LogOut, Palette, RefreshCw, Shield, Trash2 } from "lucide-react";
 import { useState, type ReactNode } from "react";
@@ -33,8 +34,8 @@ import { ago } from "./hooks";
 import { setPrefs, usePrefs, type Accent } from "./prefs";
 import { Button, SecretField, Segmented, StrengthMeter, Switch, TextField } from "./primitives";
 import { Sheet } from "./Sheet";
-import { KoofrSetup } from "./KoofrSetup";
-import { KOOFR_DEFAULT_FOLDER, KoofrError, koofrFolderFromConfig } from "../app/koofr";
+import { KoofrGuide, KoofrSetup } from "./KoofrSetup";
+import { KOOFR_ROOT, KOOFR_DEFAULT_FOLDER, KoofrError, koofrFolderFromConfig } from "../app/koofr";
 import { UpdateCheck } from "./UpdateCheck";
 import { authorCredit } from "../content/author";
 
@@ -115,7 +116,7 @@ function SecuritySection() {
       {p.kind === "android" && (
         <Switch label="Блокировать в фоне" description="Если приложение свёрнуто дольше 15 секунд" checked={security.lockOnBackground} onChange={(v) => setSec({ lockOnBackground: v })} />
       )}
-      <Line stretch title="Очищать буфер обмена" desc={p.kind === "android" ? "Только свою копию. В фоне Android может отложить очистку" : "Если текст и формат не изменились"}>
+      <Line stretch title={copy.clipboard} desc={p.kind === "android" ? "Только свою копию. В фоне Android может отложить очистку" : "Если текст и формат не изменились"}>
         <Segmented
           label="Очистка буфера"
           value={String(security.clipboardClearSeconds)}
@@ -160,7 +161,7 @@ function SecuritySection() {
           disabled={quickBusy} onChange={(v) => void updateQuick(() => setBiometric(v))}
         />
       )}
-      {p.fetchIcon && <Switch label="Иконки сайтов" description="После ввода нового адреса запрашивать /favicon.ico у самого сайта по HTTPS. Сайт увидит ваш IP и домен, но не путь, логин или пароль."
+      {p.fetchIcon && <Switch label="Иконки сайтов" description={copy.iconHint}
         checked={!!security.autoIcons} onChange={(autoIcons) => setSec({ autoIcons })} />}
       <Line title="Мастер-пароль">
         <Button icon={<KeyRound size={15} />} onClick={() => setPwOpen(true)}>
@@ -264,6 +265,8 @@ function SyncSection() {
   const local = isLocal(form);
   const io = platform();
   const locale = settingsLocale();
+  const koofr = config?.provider === "koofr" || config?.url.replace(/\/+$/, "") === KOOFR_ROOT;
+  const legacyBlocked = sync.message === copy.legacy && !!config?.legacyRemotePath && !config.pendingPublish;
   const save = async (checkOnly = false) => {
     if (busy) return;
     clearMessages();
@@ -289,7 +292,7 @@ function SyncSection() {
   };
   const enterPassword = async () => {
     await ask({
-      title: sync.needsPassword === "legacy" ? "Старая копия WebDAV" : "Мастер-пароль на сервере",
+      title: sync.needsPassword === "legacy" ? copy.oldPassword : copy.cloudPassword,
       body: sync.needsPassword === "changed"
         ? reviewedCopy.serverPasswordChoice
         : sync.needsPassword === "legacy" ? "Данные из файла 0.x будут объединены. Исходный файл останется без изменений."
@@ -304,7 +307,7 @@ function SyncSection() {
           (current.sync.needsPassword && current.sync.needsPassword !== sync.needsPassword)) {
           throw new Error("Запрос изменился. Закройте окно и проверьте состояние синхронизации");
         }
-        await syncNow({ password });
+        await syncNow({ password, direction:sync.direction });
         const state = useStore.getState();
         if (state.session?.local.webdav !== config && state.session?.local.webdav?.pendingPublish &&
             state.sync.status === "error" && !state.sync.needsPassword) return;
@@ -331,6 +334,7 @@ function SyncSection() {
         </Button>
       </div>
     </Line>}
+    {!editing && (!config || koofr) && <KoofrGuide openExternal={io.openExternal} />}
     <KoofrSetup open={koofrOpen} locale={locale} onClose={() => setKoofrOpen(false)} http={io.http}
       openExternal={io.openExternal} onReadOnly={testSyncConnection}
       initial={koofrInitial(config)}
@@ -345,11 +349,9 @@ function SyncSection() {
     {!editing && config && sync.status !== "running" && (config.pendingPublish || config.pendingChanges || sync.retry) &&
       <p className="sync-check is-pending" role="status">
         {config.pendingPublish ? <>
-          <strong>Отправка без подтверждения.</strong> Сервер мог сохранить изменения. Синхронизируйте ещё раз:
-          Pandora сверит копии до отправки новых данных.
+          <strong>{copy.pendingProof}</strong>
         </> : config.pendingChanges && <>
-          <strong>Есть локальные изменения.</strong>
-          {!sync.retry && " До подтверждения синхронизации они остаются на этом устройстве."}
+          <strong>{copy.pending}</strong>
         </>}
         {sync.retry && <> Повтор в <time dateTime={new Date(sync.retry.at).toISOString()}>
           {new Date(sync.retry.at).toLocaleTimeString("ru-RU")}</time>
@@ -364,21 +366,21 @@ function SyncSection() {
           clearMessages();
         }} />
       {!local && !config && hint && <div className="dav-hint" role="note">
-        <strong>WebDAV из Pandora 0.x отключён</strong>
+        <strong>{copy.oldTitle}</strong>
         <span>Сервер: <bdi dir="ltr">{hint.origin}</bdi></span>
         <span>Файл: <bdi dir="auto">{hint.legacyRemotePath}</bdi></span>
-        <p>Адрес папки и данные входа введите заново. До подключения запросов не будет.</p>
+        <p>{copy.oldHint}</p>
         <Button type="button" tone="ghost" disabled={busy} onClick={() => {
           setForm((v) => ({ ...v, remotePath: hint.remotePath, legacyRemotePath: hint.legacyRemotePath, legacyMerged: false }));
           clearMessages();
         }}>Подставить имена файлов</Button>
       </div>}
       <p className="dialog-body">{local
-        ? "Укажите любой совместимый сервер Pandora. На сервер уйдёт только зашифрованный снимок. Для каждого устройства выпустите отдельный токен."
-        : "Укажите HTTPS-адрес папки WebDAV. Для безопасной записи сервер должен поддерживать сильный ETag и условное обновление."}</p>
+        ? copy.local
+        : copy.webdav}</p>
       <TextField label={local ? "Адрес сервера" : "Адрес WebDAV"} type="text" inputMode="url" autoComplete="off" autoCapitalize="off" spellCheck={false}
         placeholder={local ? "vault.example.net:9443" : "https://…/dav/folder"}
-        hint={local ? "IP-адрес или домен с портом. Требуется доверенный HTTPS-сертификат." : undefined}
+        hint={local ? copy.serverHint : undefined}
         value={form.url} onChange={(e) => {
           const url = e.target.value;
           const clear = form.url && form.url !== url && !!form.password;
@@ -391,25 +393,25 @@ function SyncSection() {
         if (clear) setChecked("Логин изменился. Введите пароль приложения заново");
         setForm({ ...form, username, password:clear ? "" : form.password });
       }} />}
-      <SecretField label={local ? "Токен устройства" : "Пароль приложения"} autoComplete="off" value={form.password}
+      <SecretField label={local ? copy.token : "Пароль приложения"} autoComplete="off" value={form.password}
         onChange={(e) => setForm({ ...form, password: e.target.value })} />
       {!local && <>
-        <TextField label="Файл на сервере" autoCapitalize="off" value={form.remotePath} onChange={(e) => setForm({ ...form, remotePath: e.target.value })} />
-        <Switch label="Импортировать файл Pandora 0.x" description={reviewedCopy.legacyVaultServerMigration}
+        <TextField label={copy.path} autoCapitalize="off" value={form.remotePath} onChange={(e) => setForm({ ...form, remotePath: e.target.value })} />
+        <Switch label={copy.legacyToggle} description={copy.legacyHint}
           checked={!!form.legacyRemotePath && !form.legacyMerged}
           onChange={(on) => { clearMessages(); setForm({ ...form, legacyRemotePath: on ? "pandora-vault.pandora" : null, legacyMerged: !on }); }} />
-        {form.legacyRemotePath !== null && !form.legacyMerged && <TextField label="Старый файл" value={form.legacyRemotePath}
+        {form.legacyRemotePath !== null && !form.legacyMerged && <TextField label={copy.oldFile} value={form.legacyRemotePath}
           onChange={(e) => setForm({ ...form, legacyRemotePath: e.target.value })} />}
       </>}
       {checked && <p className="sync-check" role="status">{checked}</p>}
-      {error && <p role="alert" className="field-error">{error}</p>}
+      {error && <p role="alert" className="field-error">{error === copy.legacy ? copy.oldBlocked : error}</p>}
       <div className="btn-row">
         <Button type="button" tone="ghost" disabled={busy} onClick={() => { setEditing(false); setForm(EMPTY_DAV); clearMessages(); }}>Отмена</Button>
         <Button type="button" disabled={busy} busy={pending === "check"} onClick={() => void save(true)}>Проверить связь</Button>
         <Button type="submit" tone="primary" disabled={busy} busy={pending === "save"}>Подключить и синхронизировать</Button>
       </div>
     </form> : config ? <>
-      <Line title={config.provider === "koofr" ? "Koofr" : isLocal(config) ? "Локальный сервер" : "WebDAV"} desc={config.url.replace(/^https:\/\//i, "")}>
+      <Line title={koofr ? "Koofr" : isLocal(config) ? "Локальный сервер" : "WebDAV"} desc={koofr ? undefined : config.url.replace(/^https:\/\//i, "")}>
         <div className="btn-row">
           <Button onClick={() => {
             if (config.provider === "koofr") { setKoofrOpen(true); return; }
@@ -421,11 +423,23 @@ function SyncSection() {
         </div>
       </Line>
       <Line title={sync.status === "running" ? "Синхронизация…" : sync.status === "error" ? "Нужно внимание" : "Последняя синхронизация: " + ago(sync.checkedAt ?? config.lastSyncAt)}
-        desc={sync.message ?? (isLocal(config) ? (config.lastRevision ? "Ревизия " + config.lastRevision : "Подключение к серверу") : config.remotePath)}>
-        {sync.needsPassword ? <Button tone="primary" onClick={() => void enterPassword()}>Ввести пароль</Button> :
-          <Button icon={<RefreshCw size={15} className={sync.status === "running" ? "spin" : undefined} />}
+        desc={sync.message ?? (isLocal(config) ? (config.lastRevision ? copy.version + " " + config.lastRevision : "Подключение к серверу") : undefined)}>
+        {legacyBlocked ? <Button tone="primary" disabled={busy} onClick={async () => {
+          setPending("save");
+          try { await saveSyncConfig({...config, legacyRemotePath:null, legacyMerged:true}, config, true); }
+          catch (e) { toast(errorText(e), "error"); }
+          finally { setPending(null); }
+        }}>{copy.useCurrent}</Button> : sync.needsPassword ? <Button tone="primary" onClick={() => void enterPassword()}>Ввести пароль</Button> :
+          <Button tone="primary" icon={<RefreshCw size={15} className={sync.status === "running" ? "spin" : undefined} />}
             disabled={sync.status === "running"} onClick={() => void syncNow()}>Синхронизировать</Button>}
       </Line>
+      {!isLocal(config) && !legacyBlocked && !config.pendingPublish && !sync.needsPassword && <>
+        <div className="cloud-actions">
+          <Button disabled={sync.status === "running"} onClick={() => void syncNow({direction:"send"})}>{copy.send}</Button>
+          <Button disabled={sync.status === "running"} onClick={() => void syncNow({direction:"receive"})}>{copy.receive}</Button>
+        </div>
+        <p className="settings-line-desc">{copy.allActions}</p>
+      </>}
     </> : null}
   </Section>;
 }
@@ -434,35 +448,35 @@ function DataSection() {
   const hasLegacy = useStore((s) => s.hasLegacy);
   const legacyInfo = useStore((s) => s.session!.local.legacy);
   return (
-    <Section icon={<FileUp size={16} />} title="Импорт и экспорт">
-      <Line title="Проверить и импортировать" desc="Выбор строк CSV, отдельных записей из Pandora 0.x и .pdv или локальных резервных копий">
+    <Section icon={<FileUp size={16} />} title={copy.files}>
+      <Line title={copy.loadTitle} desc={copy.loadHint}>
         <TransferButton />
       </Line>
-      <Line title="Зашифрованная копия" desc="Файл .pdv, открывается мастер-паролем">
+      <Line title={copy.backupTitle} desc={copy.backupHint}>
         <Button icon={<Download size={15} />} onClick={() => void exportEncrypted().catch((e) => toast(errorText(e), "error"))}>
           Сохранить
         </Button>
       </Line>
-      <Line title="Экспорт в CSV" desc="Файл для таблиц. Значения, похожие на формулы, получают апостроф. Коды, история и настройки не экспортируются. Для точной копии нужен .pdv">
+      <Line title={copy.csvTitle} desc={copy.csvHint}>
         <Button
           tone="ghost"
           onClick={() =>
             void ask({
-              title: "Экспорт без шифрования",
-              body: "В CSV пароли видны всем, кто откроет файл. Защита от формул может изменить начало значений. Для точной копии используйте .pdv. Подтвердите мастер-паролем.",
-              confirm: "Экспортировать",
+              title: copy.csvWarning,
+              body: copy.confirmCsv,
+              confirm: copy.csvButton,
               danger: true,
               input: { label: "Мастер-пароль", secret: true },
               run: (pw) => exportPlainCsv(pw),
             })
           }
         >
-          Экспортировать
+          {copy.csvButton}
         </Button>
       </Line>
       {hasLegacy && (
         <Line
-          title="Копия из Pandora 0.x"
+          title={copy.oldCopy}
           desc={legacyInfo.migratedAt && legacyInfo.sourceDigest
             ? `Перенесена ${ago(legacyInfo.migratedAt)}. Перед удалением проверьте записи и сохраните отдельную копию .pdv`
             : "Местная копия сохранена. Pandora не может подтвердить перенос именно этой версии, поэтому удаление недоступно."}
@@ -505,7 +519,7 @@ function AppearanceSection() {
           ]}
         />
       </Line>
-      <Line title="Акцент">
+      <Line title={copy.accent}>
         <div className="swatches" role="radiogroup" aria-label="Акцентный цвет">
           {ACCENTS.map((a) => (
             <button key={a.id} role="radio" aria-checked={prefs.accent === a.id} aria-label={a.label} title={a.label} className={`swatch sw-${a.id}`} onClick={() => setPrefs({ accent: a.id })} />
@@ -525,7 +539,7 @@ function AboutSection() {
         <UpdateCheck platform={p} locale={settingsLocale()} />
       </Line>
       <Line title={authorCredit.title[settingsLocale()]} desc={authorCredit.value} />
-      <Line title={`Pandora ${p.version}`} desc="Шифрование: Argon2id (64 МиБ) и AES-256-GCM. Данные хранятся только на ваших устройствах и, если включено, в зашифрованной копии на выбранном сервере." />
+      <Line title={`Pandora ${p.version}`} desc={copy.about} />
     </Section>
   );
 }

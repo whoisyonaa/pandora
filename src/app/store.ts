@@ -1,3 +1,4 @@
+import { settingsCopy as copy } from "../content/settings";
 import { create } from "zustand";
 import { CorruptVaultError, DEFAULT_KDF, VaultKey, WrongPasswordError, envelopeWrap, isEnvelope, openEnvelope, openVerified, parseEnvelope, sealEnvelope, unlockEnvelope, unwrapVaultKey, wrapVaultKey, wrapFingerprint, type Envelope, type KeyWrap } from "../core/crypto";
 import { isLogin, pairAccount, unpairAccount, type AutofillTarget } from "../core/autofill";
@@ -25,7 +26,9 @@ export type Tab = "vault" | "generator" | "health" | "settings";
 export type Toast = { id: number; text: string; tone: "info" | "error"; action?: { label: string; run: () => void } };
 
 
+type Direction = import("./sync").SyncDirection;
 export type SyncState = {
+  direction?: Direction;
   status: "off" | "idle" | "running" | "ok" | "error";
   message: string | null;
   needsPassword: null | "legacy" | "foreign" | "changed";
@@ -35,7 +38,7 @@ export type SyncState = {
   actionRequired?: boolean;
 };
 
-export type SyncConflict = { etag: string; generation?: number; items: Conflict[]; doc: VaultDoc; requiresPassword: boolean };
+export type SyncConflict = { direction?: Direction; etag: string; generation?: number; items: Conflict[]; doc: VaultDoc; requiresPassword: boolean };
 
 type State = {
   phase: Phase;
@@ -727,7 +730,7 @@ type Flight = { epoch: number; again: boolean };
 let activeSync: Flight | null = null;
 let retryDelay = 15_000;
 let conflictGeneration = 0;
-type SyncOptions = { password?: string; decisions?: Decisions; reviewedDoc?: VaultDoc };
+type SyncOptions = { direction?: Direction; password?: string; decisions?: Decisions; reviewedDoc?: VaultDoc };
 
 function clearScheduledSync() {
   clearTimeout(autoSyncTimer);
@@ -808,14 +811,13 @@ export async function testSyncConnection(config: WebDavConfig) {
   ensureWritable();
   const target = connectionTarget(config, s.local.webdav);
   const { snapshot, legacyReady } = await inspectConnection(platform(), target, preflightGuard(s));
-  if (legacyReady) return "Старая копия найдена. Расшифровка и запись ещё не проверялись";
-  if (!snapshot) return "Сервер доступен. Снимка пока нет. Запись не проверялась";
-  if (!snapshot.etag) return "Снимок доступен только для чтения: сервер не вернул сильный ETag";
-  return snapshot.revision ? "Сервер доступен. Ревизия " + snapshot.revision + ". Данные не изменены" :
-    "Снимок доступен. Сервер вернул сильный ETag. Данные не изменены";
+  if (legacyReady) return copy.oldFound;
+  if (!snapshot) return copy.available;
+  if (!snapshot.etag) return copy.readOnly;
+  return snapshot.revision ? copy.found + " " + copy.version + " " + snapshot.revision : copy.found;
 }
 
-export async function saveSyncConfig(config: WebDavConfig | null, reviewed?: WebDavConfig | null) {
+export async function saveSyncConfig(config: WebDavConfig | null, reviewed?: WebDavConfig | null, receiveExisting = false) {
   const s = current();
   ensureWritable();
   const prev = s.local.webdav;
@@ -832,6 +834,7 @@ export async function saveSyncConfig(config: WebDavConfig | null, reviewed?: Web
   const local = parseLocal({ ...s.local, webdav: clean, legacy });
   const preflight = local.webdav ? await inspectConnection(platform(), local.webdav, guard) : undefined;
   if (preflight) guard();
+  if (receiveExisting && !preflight?.snapshot) throw new SyncError(copy.empty);
   invalidateSync();
   try {
     await commitSession(s, { ...s, local });
@@ -840,7 +843,7 @@ export async function saveSyncConfig(config: WebDavConfig | null, reviewed?: Web
     throw error;
   }
   set({ sync: { status: clean ? "idle" : "off", message: null, needsPassword: null }, conflicts: null });
-  if (clean) await syncNow({ preflight });
+  if (clean) await syncNow({ preflight, direction:receiveExisting ? "receive" : undefined });
 }
 
 function normalizeTarget(config: WebDavConfig) {
@@ -864,10 +867,10 @@ export async function resolveSync(items: Resolution[], password?: string, expect
   if (!pending || get().conflicts !== pending) return;
   if (pending.doc !== current().doc) {
     toast("Копия изменилась. Сравните версии ещё раз", "error");
-    await syncNow({ password });
+    await syncNow({ password, direction:pending.direction });
     return;
   }
-  const opts = { decisions:{ etag:pending.etag, items }, password, reviewedDoc:pending.doc };
+  const opts = { direction:pending.direction, decisions:{ etag:pending.etag, items }, password, reviewedDoc:pending.doc };
   await syncNow(opts);
 }
 
@@ -908,7 +911,7 @@ export async function syncNow(opts: InternetSyncOptions = {}) {
     const io = platform(), device = deviceId();
     const out = await runSync({
       platform: io, deviceId: device, config: s.local.webdav, key: s.key, wrap: s.wrap, doc: s.doc,
-      password: opts.password, decisions: opts.decisions, preflight: opts.preflight, current: snapshotCurrent,
+      direction: opts.direction, password: opts.password, decisions: opts.decisions, preflight: opts.preflight, current: snapshotCurrent,
       rememberPublish: async proof => {
         if (!snapshotCurrent() || !durable.local.webdav) throw new SyncCancelled();
         const local = parseLocal({ ...durable.local, webdav:{ ...durable.local.webdav, pendingPublish:proof } });
@@ -925,17 +928,17 @@ export async function syncNow(opts: InternetSyncOptions = {}) {
     if (out.kind === "needs-password") {
       const messages = {
         legacy: "Нужен пароль от файла прошлой версии",
-        foreign: "Для объединения нужен мастер-пароль с другого устройства",
+        foreign: copy.needPassword,
         changed: "Мастер-пароли различаются. Проверьте серверную копию перед подтверждением",
       };
-      set({ sync: { status: "error", message: messages[out.reason], needsPassword: out.reason }, conflicts: null });
+      set({ sync: { status: "error", direction: opts.direction, message: messages[out.reason], needsPassword: out.reason }, conflicts: null });
       if (!opts.silent) toast(messages[out.reason]);
       return;
     }
     if (out.kind === "conflict") {
       set({
         sync: { status: "error", message: "Есть параллельные изменения", needsPassword: null },
-        conflicts: { generation: ++conflictGeneration, items: out.items, etag: out.etag, doc: s.doc, requiresPassword: !!opts.password },
+        conflicts: { direction:opts.direction, generation: ++conflictGeneration, items: out.items, etag: out.etag, doc: s.doc, requiresPassword: !!opts.password },
       });
       return;
     }
@@ -976,15 +979,16 @@ export async function syncNow(opts: InternetSyncOptions = {}) {
     retryDelay = 15_000;
     set({ sync: { status: "ok", message: null, needsPassword: null }, conflicts: null });
     if (removed && io.kind !== "web") {
-      toast("После синхронизации удалено: " + removed + ". Предыдущая версия в копиях: Настройки → Импортировать");
+      toast("После синхронизации удалено: " + removed + ". Предыдущая версия в копиях: Настройки → Загрузить записи");
     } else if (!opts.silent) {
-      if (out.recoveredPublish) toast("Сервер подтвердил предыдущую запись");
+      if (opts.direction === "receive") toast(changed ? copy.received : copy.same);
+      else if (out.recoveredPublish) toast("Сервер подтвердил предыдущую запись");
       else if (out.recognisedSplits) toast(out.recognisedSplits === 1
         ? "Оба варианта уже сохранены. Более поздние изменения сверены"
         : "Подтверждены пары записей: " + out.recognisedSplits + ". Более поздние изменения сверены");
       else if (added + updated + removed)
         toast("Получено: " + added + " новых, " + updated + " обновлено, " + removed + " удалено");
-      else if (out.uploaded) toast("Изменения отправлены");
+      else if (out.uploaded) toast(opts.direction === "send" ? copy.sendOk : "Изменения отправлены");
       // A smart filter, folder, policy or password wrap may change with no
       // visible change to the entry count. Never call a new revision empty.
       else toast(out.config.lastEtag && out.config.lastEtag === s.local.webdav.lastEtag
@@ -1006,9 +1010,9 @@ export async function syncNow(opts: InternetSyncOptions = {}) {
     const staged = durable !== s;
     const message = (staged ? "Не удалось подтвердить отправку. " : "") + errorText(error);
     const transient = error instanceof SyncError && (error.status === 0 || error.status === 429 || (error.status ?? 0) >= 500);
-    const delay = transient && (staged || !get().conflicts) ? Math.max(retryDelay, error.retryAfterMs) : 0;
+    const delay = !opts.direction && transient && (staged || !get().conflicts) ? Math.max(retryDelay, error.retryAfterMs) : 0;
     set({ ...(staged ? { conflicts:null } : {}), sync: {
-      status:"error", message, needsPassword:error instanceof SyncPasswordError ? error.reason : null,
+      status:"error", direction:opts.direction, message, needsPassword:error instanceof SyncPasswordError ? error.reason : null,
       ...(error instanceof SyncError && !transient ? { actionRequired:true } : {}),
       ...(transient && delay ? { retry:{ kind:error.status === 0 ? "network" : "server", at:Date.now() + delay } } : {}),
     } });
@@ -1021,7 +1025,7 @@ export async function syncNow(opts: InternetSyncOptions = {}) {
     adopted?.destroy();
     if (sameSession()) {
       activeSync = null;
-      if (task.again) scheduleAutoSync(500);
+      if (task.again && !opts.direction) scheduleAutoSync(500);
     }
   }
 }
